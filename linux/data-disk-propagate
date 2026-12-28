@@ -5,8 +5,18 @@ SELF=$(readlink -f "$0")
 DATA=/data
 fail() { echo "$*" >&2; exit 1; }
 
+# An alternate table is accepted only by read-only validation.
+table=/etc/fstab
+if [ "${1-}" = --validate ]; then
+    table=${3-/etc/fstab}
+fi
+[ -r "$table" ] || fail "Cannot read mount table"
+
 # Accept simple absolute paths only. Never evaluate fstab as shell input.
-UUID=$(awk '$2=="/data" && $3=="ext4" && /^UUID=/ {print substr($1,6)}' /etc/fstab)
+UUID=$(awk '$1 !~ /^#/ && $2=="/data" {
+    if (++entries > 1 || $3!="ext4" || $1 !~ /^UUID=/) exit 1
+    print substr($1,6)
+}' "$table") || fail "Conflicting /data entry"
 [ "$(printf '%s\n' "$UUID" | wc -l)" -eq 1 ] &&
     printf '%s\n' "$UUID" | grep -Eq '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' ||
     fail "Expected one UUID entry for /data in /etc/fstab"
@@ -16,7 +26,7 @@ BINDS=$(awk '$1 ~ /^\/data\// && $4 ~ /(^|,)bind(,|$)/ {
         $1 ~ /\/\.\.?$/ || $2 ~ /\/\.\.?(\/|$)/ || $2 ~ /^\/data(\/|$)/ ||
         $2 ~ /\/$/ || seen[$2]++) exit 1
     print $1, $2
-}' /etc/fstab) || fail "Invalid or duplicate bind path in /etc/fstab"
+}' "$table") || fail "Invalid or duplicate bind path in /etc/fstab"
 
 # Compare device and filesystem root. Another ext4 disk is not a match.
 check_mount() {
@@ -28,7 +38,7 @@ ensure_mount() {
     expected="$device"
     if [ "$root" != / ]; then expected="$device[$root]"; fi
     if check_mount "$target" "$expected" "$root"; then return 0; fi
-    [ "$mode" = --fix ] || return 1
+    [ "$mode" = --fix ] || fail "Missing or incorrect mount at $target"
     if findmnt -rn -M "$target" >/dev/null; then fail "Unexpected mount at $target"; fi
     [ -d "$target" ] && [ "$(readlink -f "$target")" = "$target" ] || fail "Check $target"
     # Use the configured mount options, including bind, from /etc/fstab.
@@ -56,7 +66,7 @@ $BINDS
 BINDS
     exit 0 ;;
 '') ;;
-*) fail "usage: $0 [--check|--validate UUID|--fix]" ;;
+*) fail "usage: $0 [--check|--validate UUID [fstab]|--fix]" ;;
 esac
 
 [ -b "$DEV" ] || fail "Missing data partition"

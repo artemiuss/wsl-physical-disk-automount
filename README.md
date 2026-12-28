@@ -1,6 +1,18 @@
 # WSL physical disk automount
 
-Reconnect a dedicated physical ext4 disk after the WSL2 VM restarts. Restore `/data` and its bind mounts in systemd and in WSL sessions started with different Windows privileges.
+[![Checks](https://github.com/artemiuss/wsl-physical-disk-automount/actions/workflows/checks.yml/badge.svg)](https://github.com/artemiuss/wsl-physical-disk-automount/actions/workflows/checks.yml) · [Latest release](https://github.com/artemiuss/wsl-physical-disk-automount/releases/latest)
+
+Keep Docker data, Git worktrees and build output on a dedicated ext4 drive so those writes stay out of your WSL distribution's `ext4.vhdx`. This project reconnects the physical drive after a WSL2 restart and restores its bind mounts in both regular and elevated sessions.
+
+## Why move the data?
+
+A coding agent can check out several branches, build containers and run tests for hours. Those jobs can grow `ext4.vhdx` quickly. Deleting the build output frees space inside Linux, but the virtual disk file can still occupy that space on Windows.
+
+To reclaim space you can run [Ubuntu cleanup](https://github.com/artemiuss/sysadmin-toolkit/tree/main/wsl/ubuntu-clean) while WSL is running, then [compact the VHDX](https://github.com/artemiuss/sysadmin-toolkit/tree/main/wsl/compact-vhdx) from Windows. **The compaction step shuts down all WSL distributions.** That interrupts active agents, shells, containers and test runs, even in unrelated projects.
+
+With a separate drive, you can keep using familiar paths such as `/var/lib/docker` and `/srv/projects`. Once you migrate the data and verify the mounts, writes to those paths go to the physical drive. Files elsewhere in the distribution can still grow the VHDX. Moving data won't shrink an existing VHDX automatically.
+
+![An Ubuntu terminal verifies the mounts and shows that Docker uses the physical data partition](docs/images/mounts.png)
 
 The Windows script locates the drive by identity each time, checks its serial number and size, and refuses boot or system disks. The Linux helper verifies the device and filesystem root of each mount. [How namespace repair works](docs/mount-namespaces.md).
 
@@ -28,6 +40,12 @@ sudo install -m 0755 linux/data-disk-propagate /usr/local/sbin/
 sudo install -m 0644 linux/data-disk-propagate.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable data-disk-propagate.service
+```
+
+You can check the example layout before editing the live mount table. This command validates the file and expected UUID without attaching or mounting a disk.
+
+```sh
+./linux/data-disk-propagate --validate 00000000-0000-0000-0000-000000000000 examples/fstab.example
 ```
 
 ## 3. Preview and connect
