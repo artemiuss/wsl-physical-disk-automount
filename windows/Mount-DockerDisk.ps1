@@ -1,6 +1,6 @@
 # Attach one dedicated ext4 disk. Run from elevated Windows PowerShell.
 [CmdletBinding(SupportsShouldProcess)]
-param([string]$ConfigPath = (Join-Path $PSScriptRoot 'disk.local.json'))
+param([string]$ConfigPath = (Join-Path $PSScriptRoot 'disk.local.json'), [switch]$Status)
 
 $ErrorActionPreference = 'Stop'
 $config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -87,6 +87,17 @@ function Connect-DataDisk {
     }
 
     Write-Output "Attached $physicalDrive to the WSL VM."
+}
+
+if ($Status) {
+    $attached = Test-DiskAttached
+    $verified = $false
+    if ($attached) {
+        & $wsl -d $distro -u root --exec /usr/local/sbin/data-disk-propagate --check
+        $verified = $LASTEXITCODE -eq 0
+    }
+    [pscustomobject]@{ Distro=$distro; Attached=$attached; MountsVerified=$verified }
+    return
 }
 
 # A preview validates the configuration without taking the drive offline.
