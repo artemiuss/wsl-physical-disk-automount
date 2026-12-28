@@ -1,0 +1,3 @@
+UUID=00000000-0000-0000-0000-000000000000 /data ext4 defaults,noatime,nofail,x-systemd.device-timeout=15s 0 2
+/data/docker /var/lib/docker none bind,nofail,x-systemd.requires-mounts-for=/data 0 0
+/data/projects /srv/projects none bind,nofail,x-systemd.requires-mounts-for=/data 0 0

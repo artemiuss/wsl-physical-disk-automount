@@ -1,0 +1,14 @@
+# Why an attached disk can disappear
+
+On the system that motivated this project, a Windows task launched WSL with administrator privileges. A regular terminal could see the block device but missed mounts that systemd created after the session mount namespaces diverged.
+
+1. The Windows side checks the partition UUID before calling `wsl --mount … --bare`. Checking the exit status avoids parsing localized WSL messages.
+2. The Linux helper starts the required systemd mount units if PID 1 is missing a mount. It reads the bind list from fstab.
+3. A lock under `/run` serializes repairs by the task and the boot service. The helper examines WSL init's open namespace handles and live session processes. It visits each distinct mount namespace once.
+4. In each namespace, `findmnt` checks the backing device, filesystem type and root. Missing mounts are restored using fstab. A conflicting mount causes an error. No existing mount is forcibly detached.
+
+The process names and namespace handles depend on WSL internals. Verify both launch modes after WSL updates. The helper cannot validate sessions it failed to discover.
+
+### Read-only smoke test
+
+Run `linux/data-disk-propagate --validate UUID` with the UUID from the Windows configuration. A different UUID must fail. With the disk attached, `linux/data-disk-propagate --check` should succeed in each session. Running without arguments performs repairs.

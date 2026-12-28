@@ -1,0 +1,125 @@
+#!/bin/sh
+# Restore an ext4 mount and its direct bind mounts in WSL session namespaces.
+set -eu
+SELF=$(readlink -f "$0")
+DATA=/data
+fail() { echo "$*" >&2; exit 1; }
+
+# Accept simple absolute paths only. Never evaluate fstab as shell input.
+UUID=$(awk '$2=="/data" && $3=="ext4" && /^UUID=/ {print substr($1,6)}' /etc/fstab)
+[ "$(printf '%s\n' "$UUID" | wc -l)" -eq 1 ] &&
+    printf '%s\n' "$UUID" | grep -Eq '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' ||
+    fail "Expected one UUID entry for /data in /etc/fstab"
+DEV=/dev/disk/by-uuid/$UUID
+BINDS=$(awk '$1 ~ /^\/data\// && $4 ~ /(^|,)bind(,|$)/ {
+    if ($1 !~ /^\/data\/[a-zA-Z0-9_.-]+$/ || $2 !~ /^\/[a-zA-Z0-9_.\/-]+$/ ||
+        $1 ~ /\/\.\.?$/ || $2 ~ /\/\.\.?(\/|$)/ || $2 ~ /^\/data(\/|$)/ ||
+        $2 ~ /\/$/ || seen[$2]++) exit 1
+    print $1, $2
+}' /etc/fstab) || fail "Invalid or duplicate bind path in /etc/fstab"
+
+# Compare device and filesystem root. Another ext4 disk is not a match.
+check_mount() {
+    row=$(findmnt -rn -M "$1" -o SOURCE,FSTYPE,FSROOT | tail -n 1)
+    [ "$row" = "$2 ext4 $3" ]
+}
+ensure_mount() {
+    src=$1 target=$2 root=$3
+    expected="$device"
+    if [ "$root" != / ]; then expected="$device[$root]"; fi
+    if check_mount "$target" "$expected" "$root"; then return 0; fi
+    [ "$mode" = --fix ] || return 1
+    if findmnt -rn -M "$target" >/dev/null; then fail "Unexpected mount at $target"; fi
+    [ -d "$target" ] && [ "$(readlink -f "$target")" = "$target" ] || fail "Check $target"
+    # Use the configured mount options, including bind, from /etc/fstab.
+    if [ "$root" != / ]; then
+        [ -d "$src" ] && [ "$(readlink -f "$src")" = "$src" ] || fail "Check $src"
+    fi
+    mount "$target"
+    check_mount "$target" "$expected" "$root" || fail "Verification failed for $target"
+}
+
+mode=${1-}
+case "$mode" in
+--validate)
+    [ "$UUID" = "${2-}" ] || fail "Configured UUID differs from /etc/fstab"
+    exit 0 ;;
+--check|--fix)
+    [ -b "$DEV" ] || fail "Missing data partition"
+    device=$(readlink -f "$DEV")
+    ensure_mount "$DEV" "$DATA" /
+    while read -r source dest; do
+        [ -n "$source" ] || continue
+        ensure_mount "$source" "$dest" "/${source##*/}"
+    done <<BINDS
+$BINDS
+BINDS
+    exit 0 ;;
+'') ;;
+*) fail "usage: $0 [--check|--validate UUID|--fix]" ;;
+esac
+
+[ -b "$DEV" ] || fail "Missing data partition"
+failed=0
+if ! nsenter -t 1 -m -- "$SELF" --check; then
+    set -- data.mount
+    while read -r source dest; do
+        [ -n "$source" ] || continue
+        unit=$(systemd-escape --path --suffix=mount "$dest")
+        set -- "$@" "$unit"
+    done <<BINDS
+$BINDS
+BINDS
+    timeout 30 systemctl start "$@" || fail "Could not start mount units"
+    nsenter -t 1 -m -- "$SELF" --check || fail "Check systemd mounts"
+fi
+
+# The boot service and the Windows task can run together. Serialize the
+# private-namespace changes using the distro's /run tmpfs.
+exec 9>/run/data-disk-propagate.lock
+if ! flock -w 30 9; then
+    echo "could not lock the /data namespace repair" >&2
+    exit 1
+fi
+
+systemd_ns=$(readlink /proc/1/ns/mnt) || exit 1
+done_ns=" $systemd_ns "
+fixed=0
+
+fix_namespace() {
+    handle=$1
+    ns=$(readlink "$handle" 2>/dev/null) || return 0
+    case "$ns" in mnt:\[*\]) ;; *) return 0 ;; esac
+    case "$done_ns" in *" $ns "*) return 0 ;; esac
+    if nsenter --mount="$handle" -- "$SELF" --check; then
+        done_ns="$done_ns$ns "
+    elif nsenter --mount="$handle" -- "$SELF" --fix; then
+        done_ns="$done_ns$ns "
+        fixed=$((fixed + 1))
+        echo "mounted /data into $ns (via $handle)"
+    else
+        # A session process may have exited while we were examining it.
+        [ "$(readlink "$handle" 2>/dev/null)" = "$ns" ] || return 0
+        echo "could not mount /data into $ns (via $handle)" >&2
+        return 1
+    fi
+}
+
+# WSL's init keeps namespace handles for elevated and unelevated Windows
+# launches. Repair those directly, even when no session is using one of them.
+for init_pid in $(pgrep -P 1 '^init-systemd'); do
+    [ "$(readlink "/proc/$init_pid/exe" 2>/dev/null)" = /init ] || continue
+    for handle in /proc/"$init_pid"/fd/*; do
+        fix_namespace "$handle" || failed=1
+    done
+done
+
+# Also retain discovery through WSL session processes and their children.
+for p in $(pgrep '^Relay\(' ; pgrep -x SessionLeader ; pgrep -x login); do
+    for q in $p $(pgrep -P "$p"); do
+        fix_namespace "/proc/$q/ns/mnt" || failed=1
+    done
+done
+
+echo "done: $fixed namespace(s) fixed"
+exit "$failed"

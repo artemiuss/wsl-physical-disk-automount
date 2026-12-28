@@ -1,0 +1,12 @@
+[Unit]
+Description=Mount the /data SSD into WSL session mount namespaces that missed it
+Documentation=file:/usr/local/sbin/data-disk-propagate
+After=data.mount
+ConditionPathIsMountPoint=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/data-disk-propagate
+
+[Install]
+WantedBy=data.mount

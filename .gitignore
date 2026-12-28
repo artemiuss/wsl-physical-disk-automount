@@ -1,0 +1,9 @@
+*.log
+*.lock
+*.backup.json
+*.status.json
+*.local.json
+*.local.conf
+*.zip
+*.7z
+.env

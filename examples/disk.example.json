@@ -1,0 +1,8 @@
+{
+  "UniqueId": "REPLACE_ME",
+  "Serial": "REPLACE_ME",
+  "FsUuid": "00000000-0000-0000-0000-000000000000",
+  "MinimumSize": 999000000000,
+  "MaximumSize": 1001000000000,
+  "Distro": "Ubuntu"
+}
