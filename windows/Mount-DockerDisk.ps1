@@ -1,8 +1,11 @@
 # Attach one dedicated ext4 disk. Run from elevated Windows PowerShell.
 [CmdletBinding(SupportsShouldProcess)]
-param([string]$ConfigPath = (Join-Path $PSScriptRoot 'disk.local.json'), [switch]$Status)
+param([string]$ConfigPath, [switch]$Status)
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults when
+# a script runs with -File, which is how the scheduled task starts it.
+if (!$ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'disk.local.json' }
 $config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $expectedUniqueId = ([string]$config.UniqueId).Trim()
 $expectedSerial = ([string]$config.Serial).Trim()
