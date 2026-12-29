@@ -260,7 +260,8 @@ try {
     foreach ($bad in @(@{ FsUuid = "$u1`n" }, @{ Distro = "Ubuntu`n" })) {
         $entry = [ordered]@{ UniqueId = 'Fixture-A'; Serial = 'SER-A'; FsUuid = $u1; MinimumSize = 1000; MaximumSize = 1000; Distro = 'Ubuntu' }
         foreach ($key in $bad.Keys) { $entry[$key] = $bad[$key] }
-        $script:config = Join-Path $work 'newline.json'
+        # One file per case: on \\wsl.localhost, overwriting a file that was just read can fail with a sharing violation.
+        $script:config = Join-Path $work "newline-$($bad.Keys).json"
         Write-Config $config $entry
         Assert-Throws { Invoke-Mount @{ WhatIf = $true } } 'Invalid or incomplete disk*'
     }
