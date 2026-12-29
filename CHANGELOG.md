@@ -3,8 +3,10 @@
 ## v0.3.1
 
 - An attached disk that cannot be mounted no longer stops the repair of the other disks. It is reported and left out of the sessions, and the run still fails.
-- Each boot service judges only its own disk with `data-disk-propagate --service MOUNT_POINT`. When two disks were attached one after the other, the first disk's service failed and `--status` kept warning about it. Install both unit files again and run `sudo systemctl daemon-reload`. With the old units the new helper still runs a full repair.
-- Accept nested bind targets from the same disk again, such as `/data/a` on `/srv/a` and `/data/b` on `/srv/a/b`. v0.2 accepted them and v0.3.0 refused them. Parents are mounted first whatever the fstab order, and a child hidden beneath its parent counts as missing. Nesting across disks is refused.
+- Each boot service judges only its own disk with `data-disk-propagate --service MOUNT_POINT`. When two disks were attached one after the other, the first disk's service failed and `--status` kept warning about it. Every disk now needs its own boot service enabled: `data-disk-propagate.service` for `/data` and a `data-disk-propagate@` instance for each other mount point. A disk without one waits for the Windows task.
+- Upgrade the Linux side in this order: install the v0.3.1 helper first, then both unit files, then run `sudo systemctl daemon-reload`. The v0.3.1 units require the v0.3.1 helper. An older helper prints its usage and exits with code 1 on `--service`, so the boot services fail. With the old units the new helper still runs a full repair.
+- Usage errors exit with code 2. `--service` with an empty mount point is refused instead of running a full repair.
+- Accept nested bind targets from the same disk again, such as `/data/a` on `/srv/a` and `/data/b` on `/srv/a/b`. v0.2 accepted them and v0.3.0 refused them. Parents are mounted first whatever the fstab order, and a child hidden beneath its parent counts as missing. Another mount between the parent and the child, such as one at `/srv/a/x` below a child at `/srv/a/x/b`, is accepted. Nesting across disks is refused.
 - After `wsl --mount` returns, wait up to five seconds for the partition to appear in `/dev/disk/by-uuid`. A disk that passed its identity checks no longer blocks the repair of the others when it fails to appear.
 - Declining a `-Confirm` prompt records the run as not verified instead of successful.
 - Leave processes in other user namespaces alone, such as sandboxes started from a WSL session.
