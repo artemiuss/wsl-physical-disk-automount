@@ -202,36 +202,42 @@ validate() {
 }
 
 repair() {
-    present='' failed=0
+    present='' attached=0 failed=0
     while read -r uuid root; do
-        if [ -b "/dev/disk/by-uuid/$uuid" ]; then
-            present="$present $uuid"
-        else
+        if [ ! -b "/dev/disk/by-uuid/$uuid" ]; then
             echo "$root: partition UUID=$uuid is not attached" >&2
             failed=1
+            continue
         fi
-    done <<DISKS
-$DISKS
-DISKS
-    [ -n "$present" ] || fail "Missing data partition"
-
-    # shellcheck disable=SC2086 # UUIDs never contain spaces or globs.
-    if ! nsenter -t 1 -m -- "$SELF" --check $present; then
-        set --
-        for uuid in $present; do
-            root=$(printf '%s\n' "$DISKS" | awk -v u="$uuid" '$1 == u { print $2 }')
-            set -- "$@" "$(unit_for "$root")"
+        attached=1
+        # Mount each disk in systemd on its own, so a disk that cannot be
+        # mounted does not keep the others from reaching the sessions. Keep
+        # stdin for the disk list.
+        if ! nsenter -t 1 -m -- "$SELF" --check "$uuid" </dev/null; then
+            set -- "$(unit_for "$root")"
             while read -r source dest owner; do
                 [ "$owner" = "$root" ] || continue
                 set -- "$@" "$(unit_for "$dest")"
             done <<BINDS
 $BINDS
 BINDS
-        done
-        timeout 30 systemctl start "$@" || fail "Could not start mount units: $*"
-        # shellcheck disable=SC2086
-        nsenter -t 1 -m -- "$SELF" --check $present || fail "Check systemd mounts"
-    fi
+            if ! timeout 30 systemctl start "$@" </dev/null; then
+                echo "$root: Could not start mount units: $*" >&2
+                failed=1
+                continue
+            fi
+            if ! nsenter -t 1 -m -- "$SELF" --check "$uuid" </dev/null; then
+                echo "$root: check the systemd mounts" >&2
+                failed=1
+                continue
+            fi
+        fi
+        present="$present $uuid"
+    done <<DISKS
+$DISKS
+DISKS
+    [ "$attached" = 1 ] || fail "Missing data partition"
+    [ -n "$present" ] || fail "No attached data disk could be mounted"
 
     # The boot service and the Windows task can run together. Serialize the
     # private-namespace changes using the distro's /run tmpfs.

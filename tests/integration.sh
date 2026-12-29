@@ -95,8 +95,8 @@ unit_path() { systemd-escape --unescape --path "${1%.mount}"; }
 case "$1" in
 start)
     shift
-    [ ! -e "$IT_STATE/start-fails" ] || exit 1
     for unit in "$@"; do
+        [ ! -e "$IT_STATE/start-fails-$unit" ] || exit 1
         path=$(unit_path "$unit")
         nsenter -t 1 -m -- findmnt -rn -M "$path" >/dev/null && continue
         nsenter -t 1 -m -- mount "$path" || exit 1
@@ -267,20 +267,23 @@ expect 1 'failed unit'; contains "$A failed to mount in systemd"
 rm "$state/failed-$unit"
 pass 'read-only mounts and failed mount units are reported'
 
-# 10. ext4 errors are reported. If systemd cannot mount, sessions are untouched.
+# 10. ext4 errors are reported. A disk that systemd cannot mount is left out
+# of the sessions, and the other disk is still restored there.
 tune2fs -E force_fsck "$work/b.img" >/dev/null
 attach b "$b"
-touch "$state/start-fails"
+touch "$state/start-fails-$(systemd-escape --path --suffix=mount "$B")"
+in_ns "$s2" umount "$projects"
 run "$helper"
-expect 1 'systemd start failure'; contains 'Could not start mount units'
+expect 1 'systemd start failure'; contains "$B: Could not start mount units"; contains 'done: 1 namespace(s) fixed'
+in_ns "$s2" findmnt -rn -M "$projects" >/dev/null || die 'the healthy disk was not restored next to a failing one'
 absent "$s2" "$B" "$cache"
-rm "$state/start-fails"
+rm "$state"/start-fails-*
 run "$helper"
 expect 0 'repair after start failure'
 complete 1 "$s2" "$r2"
 run "$helper" --status
 expect 1 'filesystem errors'; contains 'reports errors'
-pass 'ext4 errors are reported and a systemd failure leaves sessions alone'
+pass 'ext4 errors are reported and a disk systemd cannot mount does not block the other'
 
 # 11. The boot service and the Windows task may run at the same time.
 in_ns "$s2" umount "$cache"
