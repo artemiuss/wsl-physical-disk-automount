@@ -94,8 +94,18 @@ $fake/srv/cache $fake/devices/${uuid2}[/cache] ext4 /cache
 MOUNTS
     cat > "$fake/bin/findmnt" <<'FIND'
 #!/bin/sh
-# Mount IDs are not simulated: every mount sits on its parent.
-case "${5-}" in PARENT|ID) awk -v t="$3" '$1 == t { found=1 } END { if (found) print 1; exit !found }' "$fake/mounted"; exit ;; esac
+# Without $fake/ids, mount IDs are not simulated: every mount sits on its
+# parent. $fake/ids lists "target ID PARENT", foreign mounts included.
+if [ "$2" = -o ] && [ "$3" = ID,PARENT ]; then awk '{ print $2, $3 }' "$fake/ids"; exit; fi
+case "${5-}" in
+ID|PARENT)
+    if [ -e "$fake/ids" ]; then
+        awk -v t="$3" -v c="$5" '$1 == t { print (c == "ID" ? $2 : $3); found=1 } END { exit !found }' "$fake/ids"
+    else
+        awk -v t="$3" '$1 == t { found=1 } END { if (found) print 1; exit !found }' "$fake/mounted"
+    fi
+    exit ;;
+esac
 awk -v t="$3" '$1 == t { print $2, $3, $4; found=1 } END { exit !found }' "$fake/mounted"
 FIND
     cat > "$fake/bin/mount" <<'MOUNT'
@@ -136,6 +146,19 @@ MOUNT
     "$fake/helper" --fix "$uuid"
     test "$(grep -n -x "$fake/srv/projects" "$fake/calls" | cut -d: -f1)" -lt "$(grep -n -x "$fake/srv/projects/inner" "$fake/calls" | cut -d: -f1)"
     "$fake/helper" --check "$uuid"
+    # A foreign mount between the parent bind and the child, such as
+    # /srv/a/x below a child at /srv/a/x/b, still has the child on its parent.
+    printf '%s\n' "/ 1 0" "$fake/data 10 1" "$fake/srv/projects 20 1" \
+        "$fake/srv/projects/foreign 30 20" "$fake/srv/projects/inner 40 30" > "$fake/ids"
+    "$fake/helper" --check "$uuid"
+    # A child mounted first and then hidden by its parent hangs off another mount.
+    sed -i "s|^$fake/srv/projects/inner 40 30\$|$fake/srv/projects/inner 40 1|" "$fake/ids"
+    "$fake/helper" --check "$uuid" 2>"$fake/err" && exit 1
+    grep -qx "$fake/srv/projects/inner: missing or incorrect mount" "$fake/err"
+    # A loop in the table ends the walk.
+    printf '%s\n' "$fake/srv/projects 20 1" "$fake/srv/projects/inner 40 50" "x 50 51" "y 51 50" > "$fake/ids"
+    "$fake/helper" --check "$uuid" 2>/dev/null && exit 1
+    rm "$fake/ids"
     # A child whose parent cannot be mounted is skipped, not mounted below it.
     sed -i "\\|^$fake/srv/projects |d; \\|^$fake/srv/projects/inner |d" "$fake/mounted"
     rmdir "$fake/data/projects/inner"; mv "$fake/data/projects" "$fake/data/projects.moved"

@@ -125,9 +125,26 @@ parent_bind() {
 check_mount() {
     row=$(findmnt -rn -M "$1" -o SOURCE,FSTYPE,FSROOT | tail -n 1)
     [ "$row" = "$2 ext4 $3" ] || return 1
-    # A nested bind must sit on its parent bind. findmnt still lists one that
-    # was mounted first and then hidden by mounting the parent over it.
-    [ -z "${4-}" ] || [ "$(findmnt -rn -M "$1" -o PARENT | tail -n 1)" = "$(findmnt -rn -M "$4" -o ID | tail -n 1)" ]
+    [ -n "${4-}" ] || return 0
+    # A nested bind must sit on its parent bind, possibly through unrelated
+    # mounts in between, such as a foreign mount at /srv/a/x below a child at
+    # /srv/a/x/b. findmnt still lists a child that was mounted first and then
+    # hidden by mounting the parent over it. Its chain of parents never
+    # reaches the parent bind. findmnt -T would return the hidden child itself.
+    want=$(findmnt -rn -M "$4" -o ID | tail -n 1)
+    up=$(findmnt -rn -M "$1" -o PARENT | tail -n 1)
+    [ -n "$want" ] && [ -n "$up" ] || return 1
+    [ "$up" != "$want" ] || return 0
+    findmnt -rn -o ID,PARENT | awk -v id="$up" -v want="$want" '
+        { parent[$1] = $2 }
+        END {
+            # The parent of the root mount is outside the table. Stop on a cycle too.
+            while (id != want) {
+                if (!(id in parent) || (id in seen)) exit 1
+                seen[id] = 1
+                id = parent[id]
+            }
+        }'
 }
 problem() { echo "$*" >&2; status=1; }
 ensure_mount() {

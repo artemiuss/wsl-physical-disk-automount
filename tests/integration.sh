@@ -336,6 +336,34 @@ complete 1 "$s2" "$r2"
 [ "$(in_ns "$r2" cat "$nested/marker")" = N ] || die 'nested bind hidden after repair'
 pass 'nested bind targets are mounted parents first, and a hidden child is detected'
 
+# 12b. A foreign mount between a parent bind and its child, as with a bind at
+# /srv/a, another mount at /srv/a/x and a child bind at /srv/a/x/b. The child
+# still sits on its parent: nothing is reported and nothing is repaired.
+deep=$projects/x/deep
+mkdir -p "$A/projects/x/deep" "$A/deep"
+echo D > "$A/deep/marker"
+{ echo "$A/deep $deep none bind 0 0"; cat "$work/fstab"; } > "$work/fstab.new"
+cat "$work/fstab.new" > "$work/fstab"
+nested="$nested $deep"
+all_targets="$all_targets $deep"
+run "$helper"
+expect 0 'deeper nested bind target'; contains 'done: 2 namespace(s) fixed'
+complete 1 "$s2" "$r2"
+in_ns "$r2" umount "$deep"
+in_ns "$r2" mount -t tmpfs it-between "$projects/x"
+in_ns "$r2" mkdir "$deep"
+in_ns "$r2" mount --bind "$A/deep" "$deep"
+run "$helper" --status
+if printf '%s\n' "$out" | grep -qF "$deep: missing or incorrect mount"; then die 'a foreign mount between the binds was reported'; fi
+run "$helper"
+expect 0 'foreign mount between the binds'; contains 'done: 0 namespace(s) fixed'
+[ "$(in_ns "$r2" cat "$deep/marker")" = D ] || die 'deeper nested bind hidden'
+in_ns "$r2" umount "$deep"; in_ns "$r2" umount "$projects/x"
+run "$helper"
+expect 0 'repair after the foreign mount'; contains 'done: 1 namespace(s) fixed'
+complete 1 "$s2" "$r2"
+pass 'a foreign mount between a parent bind and its child is accepted'
+
 # 13. A session's child in its own user namespace, such as a sandbox, is not
 # a session. It lacks a mount but is neither repaired nor reported.
 # shellcheck disable=SC2016 # Expanded by the inner shell.
