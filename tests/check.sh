@@ -188,6 +188,11 @@ sed -i '$d' "$stage/etc/fstab"
 sed -i 's|x-wsl-physical-disk 0 2$|x-wsl-physical-disk,ro 0 2|' "$stage/etc/fstab"
 fails setup remove
 sed -i 's|x-wsl-physical-disk,ro 0 2$|x-wsl-physical-disk 0 2|' "$stage/etc/fstab"
+# Install.ps1 passes the recorded UUIDs as one comma-separated argument.
+cp "$stage/etc/fstab" "$temp/staged"
+setup --dry-run remove "$uuid3,$uuid2" > "$temp/plan"
+grep -q 'systemctl disable data-disk-propagate.service data-disk-propagate@mnt-fast.service' "$temp/plan"
+cmp "$temp/staged" "$stage/etc/fstab"
 setup remove "$uuid3,$uuid2"
 cmp "$temp/existing" "$stage/etc/fstab"
 test -z "$(find "$stage/etc/systemd/system" -name '*.wants' -prune -type d -exec find {} -type l \;)"
