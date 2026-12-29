@@ -381,6 +381,17 @@ function global:Set-Disk { param($InputObject, $Number, $IsOffline) throw 'Set-D
     Assert-Throws { & $installer -DiskNumber 42 -FsUuid $u1 -MountPoint data -WhatIf @common } 'Use a simple absolute*'
     Assert-Throws { & $installer -DiskNumber 42 -FsUuid $u1 -MountPoint "/data`n" -WhatIf @common } 'Use a simple absolute*'
     Assert-Throws { & $installer -Distro "Ubuntu`n" -DiskNumber 42 -FsUuid $u1 -WhatIf @common } '*Distro*'
+    $badPath = @{} + $common
+    $badPath.TaskPath = "\wsl-automount-test\`n"
+    Assert-Throws { & $installer -DiskNumber 42 -FsUuid $u1 -WhatIf @badPath } '*TaskPath*'
+    # Removal reads the distro back from the configuration. The parameter's
+    # pattern already rejects it on assignment.
+    Write-Config $installConfig ([ordered]@{ Distro = "Ubuntu`n"; Disks = @([ordered]@{ FsUuid = $u1 }) })
+    $global:MockTasks = @([pscustomobject]@{ TaskName = 'Test task'; TaskPath = '\wsl-automount-test\'; State = 'Ready'
+        Actions = @([pscustomobject]@{ Arguments = ('//B //Nologo "{0}"' -f (Join-Path $root 'windows\Mount-DockerDisk.vbs')) }) })
+    Assert-Throws { & $installer -Remove -WhatIf @common } '*Distro*'
+    $global:MockTasks = @()
+    Remove-Item -LiteralPath $installConfig
     Assert-True (-not (Test-Path (Join-Path $state 'no-utf8'))) 'installer sets WSL_UTF8 for wsl.exe'
     Assert-True ($null -eq $env:WSL_UTF8) 'WSL_UTF8 restored after Install.ps1'
     Set-Fake 'setup-exit' '1'

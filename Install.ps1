@@ -9,7 +9,7 @@ param(
     [switch]$Remove,
     # Use another task name, task folder or configuration file for tests.
     [string]$TaskName = 'WSL physical disk automount',
-    [ValidatePattern('^\\(.+\\)?$')][string]$TaskPath = '\',
+    [ValidatePattern('^\\(.+\\)?\z')][string]$TaskPath = '\',
     [string]$ConfigPath,
     [string]$WslExe = "$env:SystemRoot\System32\wsl.exe"
 )
@@ -62,7 +62,7 @@ if ($Remove) {
     if (!$task -or @($task.Actions).Count -ne 1 -or $task.Actions.Arguments -ne $arguments -or $task.State -eq 'Running') {
         throw 'Check the existing task and wait for any running check to finish.'
     }
-    if ($Distro -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$' -or !$uuids.Count -or
+    if ($Distro -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*\z' -or !$uuids.Count -or
         @($uuids | Where-Object { $_ -cnotmatch $uuidPattern }).Count) {
         throw 'Check the distro name and UUIDs in disk.local.json.'
     }
