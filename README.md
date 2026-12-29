@@ -100,6 +100,18 @@ You can check the example layout before editing the live mount table. This comma
 ./linux/data-disk-propagate --validate 00000000-0000-0000-0000-000000000000:/data examples/fstab.example
 ```
 
+For two disks, verify the UUID and target of each row together. The example places Docker and projects on the first disk and the cache on the second. The UUIDs below are placeholders.
+
+```sh
+table=examples/fstab.multi.example
+findmnt --tab-file "$table" -o TARGET,FSTYPE,SOURCE
+first=00000000-0000-0000-0000-000000000000:/data
+second=11111111-1111-1111-1111-111111111111:/mnt/fast
+./linux/data-disk-propagate --validate "$first,$second" "$table" && echo OK
+```
+
+![Terminal showing two ext4 disks, three bind mounts and a successful offline validation](docs/images/two-disks.png)
+
 ### 3. Preview and connect
 
 ```powershell
