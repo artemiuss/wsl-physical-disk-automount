@@ -24,9 +24,7 @@ if (!(Test-Path Function:\Get-Disk)) {
     $WhatIfPreference = $saved
 }
 $statusPath = [IO.Path]::ChangeExtension($LogPath, '.status.json')
-$uuidPattern = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
-# wsl.exe writes its own messages as UTF-16 unless asked for UTF-8.
-$env:WSL_UTF8 = '1'
+$uuidPattern = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z'
 # How often to look for the partition after wsl --mount returns. udev can
 # create /dev/disk/by-uuid a moment later.
 $attachProbes = 10
@@ -54,6 +52,9 @@ function Invoke-Wsl([string[]]$ArgumentList) {
     # Never inherit a stale exit code if the process does not start.
     $global:LASTEXITCODE = 9009
     $previous = [Console]::OutputEncoding
+    # wsl.exe writes its own messages as UTF-16 unless asked for UTF-8.
+    $utf8 = $env:WSL_UTF8
+    $env:WSL_UTF8 = '1'
     try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
     try {
         $lines = @(& $WslExe @ArgumentList 2>&1 | ForEach-Object {
@@ -61,6 +62,7 @@ function Invoke-Wsl([string[]]$ArgumentList) {
         })
         $code = $LASTEXITCODE
     } finally {
+        $env:WSL_UTF8 = $utf8
         try { [Console]::OutputEncoding = $previous } catch { }
     }
     [pscustomobject]@{ ExitCode = $code; Output = @($lines | Where-Object { $_ -ne '' }) }
@@ -82,7 +84,7 @@ function Read-DiskConfig([string]$Path) {
         }
     })
     $distro = [string]$raw.Distro
-    $invalid = $distro -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' -or $disks.Count -eq 0
+    $invalid = $distro -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\z' -or $disks.Count -eq 0
     foreach ($disk in $disks) {
         if (($listed -or $disk.MountPoint) -and
             ($disk.MountPoint -cnotmatch '^(/[A-Za-z0-9_.-]+)+\z' -or $disk.MountPoint -match '/\.\.?(/|$)')) {

@@ -10,6 +10,9 @@ $mount = Join-Path $root 'windows\Mount-DockerDisk.ps1'
 $installer = Join-Path $root 'Install.ps1'
 $u1 = 'aaaaaaaa-1111-4111-8111-111111111111'
 $u2 = 'bbbbbbbb-2222-4222-8222-222222222222'
+# The scripts must leave WSL_UTF8 as they found it. Start without it.
+$savedUtf8 = $env:WSL_UTF8
+$env:WSL_UTF8 = $null
 
 function Assert-True($Condition, [string]$Message) { if (-not $Condition) { throw "Assertion failed: $Message" } }
 function Assert-Throws([scriptblock]$Block, [string]$Pattern) {
@@ -32,6 +35,7 @@ public static class FakeWsl {
     static int Code(string name) { return File.Exists(F(name)) ? int.Parse(File.ReadAllText(F(name)).Trim()) : 0; }
     public static int Main(string[] args) {
         File.AppendAllText(F("calls.log"), string.Join("|", args) + Environment.NewLine);
+        if (Environment.GetEnvironmentVariable("WSL_UTF8") != "1") File.WriteAllText(F("no-utf8"), "");
         if (File.Exists(F("stderr"))) Console.Error.WriteLine(File.ReadAllText(F("stderr")).Trim());
         int i = Array.IndexOf(args, "--mount");
         if (i >= 0) {
@@ -252,6 +256,19 @@ try {
     Assert-Throws { Invoke-Mount } "*Disk ${u2}: wsl --mount succeeded but*still absent*"
     Assert-True (@(@(Get-Calls) -like '*|-ec|*').Count -eq 1) 'repair after a verified disk failed to appear'
 
+    # Patterns anchor at the very end. A trailing newline is not accepted.
+    foreach ($bad in @(@{ FsUuid = "$u1`n" }, @{ Distro = "Ubuntu`n" })) {
+        $entry = [ordered]@{ UniqueId = 'Fixture-A'; Serial = 'SER-A'; FsUuid = $u1; MinimumSize = 1000; MaximumSize = 1000; Distro = 'Ubuntu' }
+        foreach ($key in $bad.Keys) { $entry[$key] = $bad[$key] }
+        $script:config = Join-Path $work 'newline.json'
+        Write-Config $config $entry
+        Assert-Throws { Invoke-Mount @{ WhatIf = $true } } 'Invalid or incomplete disk*'
+    }
+    $script:config = Join-Path $work 'multi.json'
+
+    # wsl.exe gets WSL_UTF8=1, and the caller's environment is left as it was.
+    Assert-True (-not (Test-Path (Join-Path $state 'no-utf8'))) 'WSL_UTF8 set for wsl.exe'
+    Assert-True ($null -eq $env:WSL_UTF8) 'WSL_UTF8 restored after Mount-DockerDisk.ps1'
     'Multiple disk, preview and failure checks passed'
 
     # Declining at the -Confirm prompt is not recorded as a success. A child
@@ -362,6 +379,10 @@ function global:Set-Disk { param($InputObject, $Number, $IsOffline) throw 'Set-D
     Assert-Throws { & $installer -DiskNumber 42,43 -FsUuid $u1,$u1 -WhatIf @common } 'Each disk needs its own*'
     Assert-Throws { & $installer -DiskNumber 42,43 -FsUuid $u1,$u2 -MountPoint /data -WhatIf @common } 'Give one mount point*'
     Assert-Throws { & $installer -DiskNumber 42 -FsUuid $u1 -MountPoint data -WhatIf @common } 'Use a simple absolute*'
+    Assert-Throws { & $installer -DiskNumber 42 -FsUuid $u1 -MountPoint "/data`n" -WhatIf @common } 'Use a simple absolute*'
+    Assert-Throws { & $installer -Distro "Ubuntu`n" -DiskNumber 42 -FsUuid $u1 -WhatIf @common } '*Distro*'
+    Assert-True (-not (Test-Path (Join-Path $state 'no-utf8'))) 'installer sets WSL_UTF8 for wsl.exe'
+    Assert-True ($null -eq $env:WSL_UTF8) 'WSL_UTF8 restored after Install.ps1'
     Set-Fake 'setup-exit' '1'
     Assert-Throws { & $installer -DiskNumber 42 -FsUuid $u1 -WhatIf @common 6>$null } 'Linux setup failed*'
     'Installer preview checks passed'
@@ -405,5 +426,6 @@ function global:Set-Disk { param($InputObject, $Number, $IsOffline) throw 'Set-D
         'Installer lifecycle checks skipped: they need an elevated session and a local folder'
     }
 } finally {
+    $env:WSL_UTF8 = $savedUtf8
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

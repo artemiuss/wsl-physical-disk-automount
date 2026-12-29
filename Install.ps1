@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact='High')]
 param(
-    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*$')][string]$Distro = 'Ubuntu',
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*\z')][string]$Distro = 'Ubuntu',
     [ValidateRange(0,2147483647)][int[]]$DiskNumber,
     [string[]]$FsUuid,
     # Defaults to /data for the first disk, then /data2, /data3 and so on.
@@ -19,9 +19,8 @@ if (!$ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'windows\disk.local.js
 $folder = Join-Path $PSScriptRoot 'windows'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $arguments = '//B //Nologo "{0}"' -f (Join-Path $folder 'Mount-DockerDisk.vbs')
-$uuidPattern = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+$uuidPattern = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z'
 $task = Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue
-$env:WSL_UTF8 = '1'
 
 # Windows PowerShell 5.1 turns stderr lines into terminating errors under
 # 'Stop'. Capture both streams and decide on the exit code alone.
@@ -29,10 +28,19 @@ function Invoke-Wsl([string[]]$ArgumentList) {
     if (-not (Test-Path -LiteralPath $WslExe)) { throw "Cannot find $WslExe." }
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 9009
-    $lines = @(& $WslExe @ArgumentList 2>&1 | ForEach-Object {
-        if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
-    })
-    [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = @($lines | Where-Object { $_ -ne '' }) }
+    # wsl.exe writes its own messages as UTF-16 unless asked for UTF-8. Leave
+    # the caller's environment as it was.
+    $utf8 = $env:WSL_UTF8
+    $env:WSL_UTF8 = '1'
+    try {
+        $lines = @(& $WslExe @ArgumentList 2>&1 | ForEach-Object {
+            if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+        })
+        $code = $LASTEXITCODE
+    } finally {
+        $env:WSL_UTF8 = $utf8
+    }
+    [pscustomobject]@{ ExitCode = $code; Output = @($lines | Where-Object { $_ -ne '' }) }
 }
 function Invoke-Setup([string[]]$Arguments) {
     $result = Invoke-Wsl (@('-d', $Distro, '-u', 'root', '--cd', $PSScriptRoot, '--exec', '/bin/sh', 'linux/setup.sh') + $Arguments)
@@ -113,7 +121,7 @@ if (@($uuids | Select-Object -Unique).Count -ne $uuids.Count) { throw 'Each disk
 if (!$MountPoint) { $MountPoint = @(for ($i = 0; $i -lt $disks.Count; $i++) { if ($i) { "/data$($i + 1)" } else { '/data' } }) }
 if ($MountPoint.Count -ne $disks.Count) { throw 'Give one mount point per disk.' }
 foreach ($point in $MountPoint) {
-    if ($point -cnotmatch '^(/[A-Za-z0-9_.-]+)+$' -or $point -match '/\.\.?(/|$)') { throw "Use a simple absolute mount point: $point" }
+    if ($point -cnotmatch '^(/[A-Za-z0-9_.-]+)+\z' -or $point -match '/\.\.?(/|$)') { throw "Use a simple absolute mount point: $point" }
 }
 if (@($MountPoint | Select-Object -Unique).Count -ne $MountPoint.Count) { throw 'Use each mount point once.' }
 
