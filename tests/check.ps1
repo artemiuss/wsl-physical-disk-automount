@@ -37,15 +37,26 @@ public static class FakeWsl {
         if (i >= 0) {
             string number = args[i + 1].Substring(args[i + 1].IndexOf("DRIVE") + 5);
             if (File.Exists(F("mount-fails"))) { Console.WriteLine("Failed to attach disk"); return -1; }
-            if (File.Exists(F("drive-" + number)))
-                File.WriteAllText(F("attached-" + File.ReadAllText(F("drive-" + number)).Trim()), "");
+            if (File.Exists(F("drive-" + number))) {
+                string uuid = File.ReadAllText(F("drive-" + number)).Trim();
+                // attach-delay: how many probes miss the partition, as before udev links it.
+                if (File.Exists(F("attach-delay"))) File.Copy(F("attach-delay"), F("pending-" + uuid));
+                else File.WriteAllText(F("attached-" + uuid), "");
+            }
             if (File.Exists(F("mount-reports-failure"))) { Console.WriteLine("Reported failure"); return -1; }
             return 0;
         }
         int t = Array.IndexOf(args, "test");
         if (t >= 0) {
             string path = args[t + 2];
-            return File.Exists(F("attached-" + path.Substring(path.LastIndexOf('/') + 1))) ? 0 : 1;
+            string id = path.Substring(path.LastIndexOf('/') + 1);
+            if (File.Exists(F("pending-" + id))) {
+                int left = Code("pending-" + id);
+                if (left > 0) { File.WriteAllText(F("pending-" + id), (left - 1).ToString()); return 1; }
+                File.Delete(F("pending-" + id));
+                File.WriteAllText(F("attached-" + id), "");
+            }
+            return File.Exists(F("attached-" + id)) ? 0 : 1;
         }
         if (Array.IndexOf(args, "--validate") >= 0) return Code("validate-exit");
         if (Array.IndexOf(args, "--status") >= 0) {
@@ -201,6 +212,46 @@ try {
     $global:MockDisks = @((New-MockDisk 3 'Fixture-A' 'SER-A' $true), (New-MockDisk 7 'Fixture-B' 'OTHER'))
     Set-Fake "attached-$u1"
     Assert-Throws { Invoke-Mount } '*serial number mismatch*'
+
+    # A disk that fails its identity checks while its UUID is visible: the
+    # repair would mount whatever device holds that UUID, so it is skipped.
+    Reset-State
+    $global:MockDisks = @((New-MockDisk 3 'Fixture-A' 'SER-A' $true), (New-MockDisk 7 'Fixture-B' 'OTHER' $true))
+    Set-Fake "attached-$u1"
+    Set-Fake "attached-$u2"
+    Assert-Throws { Invoke-Mount } '*serial number mismatch*'
+    Assert-True (@(@(Get-Calls) -like '*|-ec|*').Count -eq 0) 'no repair while an unverified UUID is visible'
+
+    # The UUID is visible but the configured disk is online in Windows, so
+    # another device holds that UUID.
+    Reset-State
+    $global:MockDisks = @((New-MockDisk 3 'Fixture-A' 'SER-A' $true), (New-MockDisk 7 'Fixture-B' 'SER-B'))
+    Set-Fake "attached-$u1"
+    Set-Fake "attached-$u2"
+    Assert-Throws { Invoke-Mount } '*visible in WSL but this Windows disk is online*'
+    $calls = @(Get-Calls)
+    Assert-True (@($calls -like '*|-ec|*').Count -eq 0 -and @($calls -like '*--mount*').Count -eq 0) 'duplicate UUID: no attach or repair'
+    Assert-True ($global:SetDiskCalls.Count -eq 0) 'duplicate UUID: disk stays online'
+
+    # wsl --mount returns before udev links the partition by UUID.
+    Reset-State
+    $global:MockDisks = @((New-MockDisk 3 'Fixture-A' 'SER-A' $true), (New-MockDisk 7 'Fixture-B' 'SER-B'))
+    Set-Fake "attached-$u1"
+    Set-Fake 'drive-7' $u2
+    Set-Fake 'attach-delay' '1'
+    Invoke-Mount | Out-Null
+    Assert-True (@(@(Get-Calls) -like '*|-ec|*').Count -eq 1) 'repair after a late udev link'
+    Assert-True ((Get-Content $statusFile -Raw | ConvertFrom-Json).Succeeded) 'late udev link succeeds'
+
+    # The link is still missing after all ten probes and appears right after.
+    # The disk passed its identity checks, so the other disk is still repaired.
+    Reset-State
+    Set-Fake "attached-$u1"
+    Set-Fake 'drive-7' $u2
+    Set-Fake 'attach-delay' '10'
+    Assert-Throws { Invoke-Mount } "*Disk ${u2}: wsl --mount succeeded but*still absent*"
+    Assert-True (@(@(Get-Calls) -like '*|-ec|*').Count -eq 1) 'repair after a verified disk failed to appear'
+
     'Multiple disk, preview and failure checks passed'
 
     # -Status reads only. Healthy, then a failing task and a missing mount.
@@ -223,11 +274,22 @@ try {
     Set-Fake 'status-output' "FAIL`tnamespace mnt:[2]`tWSL init handle 12: /var/lib/docker: missing or incorrect mount`tsudo /usr/local/sbin/data-disk-propagate`n"
     Set-Fake 'status-exit' '1'
     $report = Invoke-Mount @{ Status = $true } 6>$null
-    Assert-True ($LASTEXITCODE -eq 1) 'unhealthy exit code'
     Assert-True (-not $report.Healthy -and -not $report.Attached -and -not $report.MountsVerified) 'unhealthy report'
     Assert-True (@($report.Checks | Where-Object { $_.Level -eq 'FAIL' -and $_.Check -eq 'Task' }).Count -eq 1) 'task result reported'
     Assert-True (@($report.Checks | Where-Object { $_.Level -eq 'FAIL' -and $_.Detail -like '*offline in Windows*' }).Count -eq 1) 'missing partition explained'
     Assert-True (@($report.Checks | Where-Object { $_.Check -like 'Linux: namespace*' -and $_.Fix }).Count -eq 1) 'Linux check with fix'
+
+    # A failure on the Windows side alone sets exit code 1. Every wsl.exe call
+    # returns 0 here, so only the script's own exit code can produce it.
+    Reset-State
+    Set-Fake "attached-$u1"
+    Set-Fake "attached-$u2"
+    $global:MockTasks = @(New-MockTask "//B //Nologo `"$launcher`"" 1)
+    Set-Fake 'status-output' "OK`tfstab`t2 managed disk(s)`t`nOK`tnamespace mnt:[1]`tsystemd (PID 1): all mounts present`t`n"
+    $global:LASTEXITCODE = 0
+    $report = Invoke-Mount @{ Status = $true } 6>$null
+    Assert-True ($LASTEXITCODE -eq 1) 'Windows-only failure sets exit code 1'
+    Assert-True (-not $report.Healthy -and $report.Attached -and $report.MountsVerified) 'only the task failed'
 
     # A helper from v0.2 has no --status. It can only vouch for one disk.
     Reset-State

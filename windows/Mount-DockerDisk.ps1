@@ -27,6 +27,9 @@ $statusPath = [IO.Path]::ChangeExtension($LogPath, '.status.json')
 $uuidPattern = '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 # wsl.exe writes its own messages as UTF-16 unless asked for UTF-8.
 $env:WSL_UTF8 = '1'
+# How often to look for the partition after wsl --mount returns. udev can
+# create /dev/disk/by-uuid a moment later.
+$attachProbes = 10
 
 function Write-Log([string]$Message) {
     Write-Host $Message
@@ -108,6 +111,15 @@ function Test-DiskAttached($Disk) {
     $probe.ExitCode -eq 0
 }
 
+# Give udev a moment after wsl --mount returns.
+function Wait-DiskAttached($Disk) {
+    for ($probe = 1; $probe -le $attachProbes; $probe++) {
+        if (Test-DiskAttached $Disk) { return $true }
+        if ($probe -lt $attachProbes) { Start-Sleep -Milliseconds 500 }
+    }
+    $false
+}
+
 function Get-TargetDisk($Disk) {
     $matching = @(Get-Disk | Where-Object { ([string]$_.UniqueId).Trim() -eq $Disk.UniqueId })
     if ($matching.Count -ne 1) { throw "Expected exactly one disk with UniqueId $($Disk.UniqueId), found $($matching.Count)." }
@@ -122,9 +134,12 @@ function Get-TargetDisk($Disk) {
 }
 
 function Connect-DataDisk($Disk) {
+    # Until the checks below pass, a visible UUID may belong to another device.
+    $script:identityVerified = $false
     $target = Get-TargetDisk $Disk
     if (Test-DiskAttached $Disk) {
         if (-not $target.IsOffline) { throw 'The UUID is visible in WSL but this Windows disk is online. Check for a duplicate UUID.' }
+        $script:identityVerified = $true
         Write-Log "Disk $($Disk.FsUuid) is already attached to the WSL VM."
         return
     }
@@ -136,20 +151,21 @@ function Connect-DataDisk($Disk) {
     if (!$current.IsOffline -or $current.Number -ne $target.Number) {
         throw 'Disk changed or remained online. Refusing to attach it.'
     }
+    $script:identityVerified = $true
     $physicalDrive = "\\.\PHYSICALDRIVE$($target.Number)"
     $result = Invoke-Wsl @('--mount', $physicalDrive, '--bare')
     if ($result.ExitCode -ne 0) {
         # Re-probe instead of parsing the message. The attach may have raced
         # with another run, or wsl.exe may report a failure for an attach that
         # did in fact happen.
-        if (Test-DiskAttached $Disk) {
+        if (Wait-DiskAttached $Disk) {
             Write-Log "Disk $($Disk.FsUuid) is attached (wsl --mount reported $($result.ExitCode))."
             return
         }
         throw "wsl --mount failed with exit code $($result.ExitCode): $($result.Output -join ' ')"
     }
-    if (-not (Test-DiskAttached $Disk)) {
-        throw "wsl --mount succeeded but /dev/disk/by-uuid/$($Disk.FsUuid) is absent."
+    if (-not (Wait-DiskAttached $Disk)) {
+        throw "wsl --mount succeeded but /dev/disk/by-uuid/$($Disk.FsUuid) is still absent."
     }
     Write-Log "Attached $physicalDrive to the WSL VM."
 }
@@ -321,9 +337,12 @@ try {
             $problems += "Disk $($disk.FsUuid): $($_.Exception.Message)"
             Write-Log "Disk $($disk.FsUuid) was not attached. $($_.Exception.Message)"
             # Repair visits every visible UUID. Do not include a device that
-            # failed identity checks, even if its UUID is already visible.
-            try { if (Test-DiskAttached $disk) { $safeToRepair = $false } }
-            catch { $safeToRepair = $false }
+            # has not passed its identity checks while its UUID is visible.
+            # Later failures concern the verified disk itself.
+            if (-not $script:identityVerified) {
+                try { if (Test-DiskAttached $disk) { $safeToRepair = $false } }
+                catch { $safeToRepair = $false }
+            }
         }
     }
     if ($safeToRepair -and $PSCmdlet.ShouldProcess($distro, 'Repair data mounts')) {
