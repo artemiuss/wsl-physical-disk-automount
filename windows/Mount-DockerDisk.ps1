@@ -4,7 +4,8 @@
 param(
     [string]$ConfigPath,
     [switch]$Status,
-    # Unattended runs append here and record their outcome beside it.
+    # Every run except -WhatIf and -Status appends here and records its
+    # outcome beside it.
     [string]$LogPath,
     # Tests replace wsl.exe with a stand-in.
     [string]$WslExe = "$env:SystemRoot\System32\wsl.exe"

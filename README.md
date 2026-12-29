@@ -56,11 +56,19 @@ The first connection is scheduled after two minutes. The task also runs at sign-
 .\windows\Mount-DockerDisk.ps1 -Status
 ```
 
-Each line starts with `OK`, `WARN` or `FAIL`, and problems come with a suggested fix. The checks cover the configuration, each disk's identity and state, the scheduled task's last result, the last unattended run and, through `data-disk-propagate --status`, fstab, systemd units, read-only or failing filesystems, bind sources and every session namespace. The summary reports `Healthy`, `Attached` and `MountsVerified`, and the exit code is 1 when anything failed. The check can start Ubuntu. Follow the [migration guide](docs/migration.md) before adding optional bind mounts.
+Each line starts with `OK`, `WARN` or `FAIL`, and problems come with a suggested fix. The checks cover the configuration, each disk's identity and state, the scheduled task's last result, the outcome of the last run and, through `data-disk-propagate --status`, fstab, systemd units, read-only or failing filesystems, bind sources and every session namespace. The summary reports `Healthy`, `Attached` and `MountsVerified`, and the exit code is 1 when anything failed. The check can start Ubuntu. Follow the [migration guide](docs/migration.md) before adding optional bind mounts.
 
 ### Upgrading from v0.2
 
-Scheduled runs of v0.1.0 and v0.2.0 can stop with exit code 1 before checking anything, and then the task cannot reattach the disk. Windows PowerShell 5.1 can leave `$PSScriptRoot` empty in the parameter defaults of an advanced script started with `-File`, which is how the launcher starts it. Copy the new `windows` scripts over the old ones, keep `disk.local.json`, and install the new helper with `sudo install -m 0755 linux/data-disk-propagate /usr/local/sbin/`. Then run `-Status` and check that the task's last result is `0`.
+Scheduled runs of v0.1.0 and v0.2.0 can stop with exit code 1 before checking anything, and then the task cannot reattach the disk. Windows PowerShell 5.1 can leave `$PSScriptRoot` empty in the parameter defaults of an advanced script started with `-File`, which is how the launcher starts it. Copy the new `windows` scripts over the old ones and keep `disk.local.json`. In Ubuntu, install the new helper and both unit files, then reload systemd. The same steps upgrade v0.3.0.
+
+```sh
+sudo install -m 0755 linux/data-disk-propagate /usr/local/sbin/
+sudo install -m 0644 linux/data-disk-propagate.service linux/data-disk-propagate@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+Then run `-Status` and check that the task's last result is `0`. Bind targets nested inside another bind target from the same disk keep working, as in v0.2.
 
 For an installer-managed setup, stop writers and reverse dependent bind migrations before running `.\Uninstall.ps1`. This removes the managed task, service, helper, configuration and installer-created fstab entry. It leaves data and active mounts in place. Detach separately when safe.
 
@@ -83,7 +91,7 @@ Fill in the exact identifiers, lower-case ext4 partition UUID, size bounds in by
 
 In Ubuntu, verify `findmnt`, `nsenter`, `flock`, `systemd-escape`, `pgrep` and `timeout` are installed. Review [the fstab example](examples/fstab.example) and merge the relevant rows into `/etc/fstab`. Keep existing unrelated entries. Replace the placeholder UUID and create mount targets first. For each bind, prepare its source directory **on the mounted SSD**.
 
-The helper manages the UUID-backed ext4 entry at `/data` and every ext4 row whose options include `x-wsl-physical-disk`. It restores direct child bind sources such as `/data/docker` with simple absolute paths. Omit the bind rows if all you need is `/data`. Use the example mount options. Avoid paths with spaces, symlinks and automount triggers.
+The helper manages the UUID-backed ext4 entry at `/data` and every ext4 row whose options include `x-wsl-physical-disk`. It restores direct child bind sources such as `/data/docker` with simple absolute paths. A bind target may sit inside another bind target from the same disk, such as `/srv/projects/cache` inside `/srv/projects`; parents are mounted first. Nesting across disks is refused. Omit the bind rows if all you need is `/data`. Use the example mount options. Avoid paths with spaces, symlinks and automount triggers.
 
 For more disks, start from [the two-disk fstab](examples/fstab.multi.example) and [the two-disk configuration](examples/disk.multi.example.json). Install `linux/data-disk-propagate@.service` as well and enable one instance per extra mount point, for example `sudo systemctl enable "data-disk-propagate@$(systemd-escape --path /mnt/fast).service"`.
 
@@ -137,9 +145,9 @@ Keep the elevated task's scripts and configuration in a directory protected from
 
 ## Troubleshooting and removal
 
-Start with `.\windows\Mount-DockerDisk.ps1 -Status` in Windows and `sudo data-disk-propagate --status` in Ubuntu. Unattended runs append to `windows\Mount-DockerDisk.log` and record their outcome in `windows\Mount-DockerDisk.status.json`. Review `journalctl -u 'data-disk-propagate*'` for the boot services. A conflicting mount stops repair in that session and is left in place. Inspect the source, UUID and bind root before changing it. If attachment fails after taking the disk offline, it stays offline. A disk that is missing does not stop the repair of the others, but the run still fails.
+Start with `.\windows\Mount-DockerDisk.ps1 -Status` in Windows and `sudo data-disk-propagate --status` in Ubuntu. Every run except `-WhatIf` and `-Status` appends to `windows\Mount-DockerDisk.log` and records its outcome in `windows\Mount-DockerDisk.status.json`. Review `journalctl -u 'data-disk-propagate*'` for the boot services. A conflicting mount stops repair in that session and is left in place. Inspect the source, UUID and bind root before changing it. If attachment fails after taking the disk offline, it stays offline. A disk that is missing does not stop the repair of the others, but the run still fails.
 
-To retire a manual setup, disable the Windows task, stop all writers, disable the service with `sudo systemctl disable --now data-disk-propagate.service` and remove the rows you added from fstab. Remove the installed helper and service, then run `sudo systemctl daemon-reload`. After stopping WSL workloads, detach the correct drive with `wsl --unmount \\.\PHYSICALDRIVE<N>`. Verify disk identity before restoring its Windows online state.
+To retire a manual setup, disable the Windows task and stop all writers. Disable the services with `sudo systemctl disable --now data-disk-propagate.service`, adding each `data-disk-propagate@….service` instance you enabled for another disk, and remove the rows you added from fstab. Remove the installed helper, `data-disk-propagate.service` and the `data-disk-propagate@.service` template from `/etc/systemd/system`, then run `sudo systemctl daemon-reload`. After stopping WSL workloads, detach the correct drive with `wsl --unmount \\.\PHYSICALDRIVE<N>`. Verify disk identity before restoring its Windows online state.
 
 ## Tests
 
