@@ -180,16 +180,23 @@ run "$helper" --status
 expect 1 'status without disks'; contains "Partition UUID=$a is not attached to the WSL VM"
 pass 'nothing attached: repair and status fail with a clear reason'
 
-# 2. Only the first disk arrives. It is repaired, the second is reported.
+# 2. Only the first disk arrives. Its boot service judges only that disk and
+# succeeds. A full repair, as the Windows task runs it, reports the other.
 attach a "$a"
-run "$helper"
-expect 1 'partial repair'; contains "partition UUID=$b is not attached"; contains 'done: 2 namespace(s) fixed'
+run "$helper" --service "$A"
+expect 0 'boot service with the other disk missing'; contains 'done: 2 namespace(s) fixed'
 for pid in 1 "$s1" "$r1"; do
     for target in $A $docker $projects; do in_ns "$pid" findmnt -rn -M "$target" >/dev/null || die "$target missing in $pid"; done
     absent "$pid" "$B" "$cache"
 done
 [ "$(in_ns "$s1" cat "$projects/marker")" = A ] || die 'wrong disk behind projects'
-pass 'one of two disks attached: systemd and both sessions got it, the other is reported'
+run "$helper"
+expect 1 'partial repair'; contains "partition UUID=$b is not attached"; contains 'done: 0 namespace(s) fixed'
+run "$helper" --service "$B"
+expect 1 'boot service of a missing disk'; contains "partition UUID=$b is not attached"
+run "$helper" --service "$work/mnt"
+expect 1 'boot service for an unmanaged path'; contains 'is not a managed mount point'
+pass 'one of two disks attached: its boot service succeeds, a full repair reports the other'
 
 # 3. The second disk arrives later. A session started in between is fixed too.
 holder login; l1=$held

@@ -117,8 +117,14 @@ MOUNT
     printf '%s\n' "$fake/data $fake/devices/$uuid2 ext4 /" > "$fake/mounted"
     fails "$fake/helper" --fix "$uuid"
     test "$(wc -l < "$fake/calls")" = 6
+    fails "$fake/helper" --service
+    fails "$fake/helper" --service "$fake/data" extra
 )
 echo 'Two disks, three bind mounts, repeated repair and conflict checks passed'
+
+# A boot service judges only its own disk, so it passes its mount point.
+grep -qx 'ExecStart=/usr/local/sbin/data-disk-propagate --service /data' "$root/linux/data-disk-propagate.service"
+grep -qx 'ExecStart=/usr/local/sbin/data-disk-propagate --service %f' "$root/linux/data-disk-propagate@.service"
 
 # systemd turns the example rows into the expected units, marker included.
 generator=/usr/lib/systemd/system-generators/systemd-fstab-generator

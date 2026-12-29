@@ -11,12 +11,12 @@ HELPER=/usr/local/sbin/data-disk-propagate
 MARK=x-wsl-physical-disk
 fail() { echo "$*" >&2; exit 1; }
 usage() {
-    fail "usage: ${0##*/} [--check [UUID...] | --fix [UUID...] | --status | --validate UUID[:PATH][,UUID[:PATH]...] [fstab]]"
+    fail "usage: ${0##*/} [--check [UUID...] | --fix [UUID...] | --service MOUNT_POINT | --status | --validate UUID[:PATH][,UUID[:PATH]...] [fstab]]"
 }
 
 mode=${1-}
 [ "$#" = 0 ] || shift
-case "$mode" in ''|--check|--fix|--status|--validate) ;; *) usage ;; esac
+case "$mode" in ''|--check|--fix|--status|--validate) ;; --service) [ "$#" = 1 ] || usage ;; *) usage ;; esac
 
 # An alternate table is accepted only by read-only validation.
 table=/etc/fstab
@@ -201,7 +201,15 @@ validate() {
         }' >&2 || fail "Check the partition UUIDs and mount points in $table"
 }
 
+# Without an argument, repair every configured disk. A boot service passes its
+# own mount point and judges only that disk: the others have their own
+# services or are attached later.
 repair() {
+    disks=$DISKS
+    if [ -n "${1-}" ]; then
+        disks=$(printf '%s\n' "$DISKS" | awk -v p="$1" '$2 == p')
+        [ -n "$disks" ] || fail "$1 is not a managed mount point in $table"
+    fi
     present='' attached=0 failed=0
     while read -r uuid root; do
         if [ ! -b "/dev/disk/by-uuid/$uuid" ]; then
@@ -234,7 +242,7 @@ BINDS
         fi
         present="$present $uuid"
     done <<DISKS
-$DISKS
+$disks
 DISKS
     [ "$attached" = 1 ] || fail "Missing data partition"
     [ -n "$present" ] || fail "No attached data disk could be mounted"
@@ -455,5 +463,6 @@ case "$mode" in
 --validate) validate "${1-}" ;;
 --check|--fix) check_disks "$@" ;;
 --status) status_report ;;
+--service) repair "$1" ;;
 '') repair ;;
 esac

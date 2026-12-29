@@ -9,7 +9,8 @@ ConditionPathIsMountPoint=%f
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/data-disk-propagate
+# Only this disk decides the result. The others have their own services.
+ExecStart=/usr/local/sbin/data-disk-propagate --service %f
 
 [Install]
 WantedBy=%i.mount
