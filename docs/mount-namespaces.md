@@ -11,4 +11,4 @@ The process names and namespace handles depend on WSL internals. Verify both lau
 
 ### Read-only smoke test
 
-Run `linux/data-disk-propagate --validate UUID` with the UUID from the Windows configuration. A different UUID must fail. With the disk attached, `linux/data-disk-propagate --check` should succeed in each session. Running without arguments performs repairs.
+Run `linux/data-disk-propagate --validate UUID:/data` with the UUID from the Windows configuration. A different UUID or mount point must fail. With the disk attached, `linux/data-disk-propagate --check` should succeed in each session. As root, `--status` lists every namespace it found and whether its mounts are complete, without changing anything. Running without arguments performs repairs. Disks that are attached are repaired even when another configured disk is missing.

@@ -2,7 +2,7 @@
 
 [![Checks](https://github.com/artemiuss/wsl-physical-disk-automount/actions/workflows/checks.yml/badge.svg)](https://github.com/artemiuss/wsl-physical-disk-automount/actions/workflows/checks.yml) · [![Release](https://img.shields.io/github/v/release/artemiuss/wsl-physical-disk-automount)](https://github.com/artemiuss/wsl-physical-disk-automount/releases/latest) [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Keep Docker data, Git worktrees and build output on a dedicated ext4 drive so those writes stay out of your WSL distribution's `ext4.vhdx`. This project reconnects the physical drive after a WSL2 restart and restores its bind mounts in both regular and elevated sessions.
+Keep Docker data, Git worktrees and build output on a dedicated ext4 drive so those writes stay out of your WSL distribution's `ext4.vhdx`. This project reconnects one or more physical drives after a WSL2 restart and restores their bind mounts in both regular and elevated sessions.
 
 ## Why move the data?
 
@@ -42,7 +42,13 @@ For a fresh install, extract the release to a permanent Windows directory protec
 .\Install.ps1 -Distro Ubuntu
 ```
 
-Choose the disk number and enter the UUID when prompted. The preview checks selection without installing anything. After confirmation, setup saves `windows\disk.local.json`, adds a `/data` row if needed, installs the systemd helper and registers an elevated Windows task. Existing matching fstab rows are preserved. Setup refuses existing helper files or task names. Do not run it on top of a manual installation.
+Choose the disk number and enter the UUID when prompted. The preview checks the selection and prints the configuration, the Linux changes and the task without installing anything. After confirmation, setup saves `windows\disk.local.json`, adds a `/data` row if needed, installs the systemd helper and registers an elevated Windows task. Existing matching fstab rows are preserved. Setup refuses existing helper files or task names. Do not run it on top of a manual installation.
+
+For several dedicated disks, give one number, UUID and mount point each. Mount points default to `/data`, `/data2` and so on.
+
+```powershell
+.\Install.ps1 -Distro Ubuntu -DiskNumber 2,3 -FsUuid <uuid-1>,<uuid-2> -MountPoint /data,/mnt/fast -WhatIf
+```
 
 The first connection is scheduled after two minutes. The task also runs at sign-in and every ten minutes, which may wake an idle WSL VM. To check the current session without changing mounts, run
 
@@ -50,7 +56,11 @@ The first connection is scheduled after two minutes. The task also runs at sign-
 .\windows\Mount-DockerDisk.ps1 -Status
 ```
 
-Look for both `Attached` and `MountsVerified`. The check can start Ubuntu. Follow the [migration guide](docs/migration.md) before adding optional bind mounts.
+Each line starts with `OK`, `WARN` or `FAIL`, and problems come with a suggested fix. The checks cover the configuration, each disk's identity and state, the scheduled task's last result, the last unattended run and, through `data-disk-propagate --status`, fstab, systemd units, read-only or failing filesystems, bind sources and every session namespace. The summary reports `Healthy`, `Attached` and `MountsVerified`, and the exit code is 1 when anything failed. The check can start Ubuntu. Follow the [migration guide](docs/migration.md) before adding optional bind mounts.
+
+### Upgrading from v0.2
+
+Scheduled runs of v0.1.0 and v0.2.0 stopped with exit code 1 before checking anything, so the task never reattached the disk. Windows PowerShell 5.1 can leave `$PSScriptRoot` empty in the parameter defaults of an advanced script started with `-File`, which is how the launcher starts it. Copy the new `windows` scripts over the old ones, keep `disk.local.json`, and install the new helper with `sudo install -m 0755 linux/data-disk-propagate /usr/local/sbin/`. Then run `-Status` and check that the task's last result is `0`.
 
 For an installer-managed setup, stop writers and reverse dependent bind migrations before running `.\Uninstall.ps1`. This removes the managed task, service, helper, configuration and installer-created fstab entry. It leaves data and active mounts in place. Detach separately when safe.
 
@@ -73,7 +83,9 @@ Fill in the exact identifiers, lower-case ext4 partition UUID, size bounds in by
 
 In Ubuntu, verify `findmnt`, `nsenter`, `flock`, `systemd-escape`, `pgrep` and `timeout` are installed. Review [the fstab example](examples/fstab.example) and merge the relevant rows into `/etc/fstab`. Keep existing unrelated entries. Replace the placeholder UUID and create mount targets first. For each bind, prepare its source directory **on the mounted SSD**.
 
-The helper expects a single UUID-backed ext4 entry at `/data`. It manages direct child bind sources such as `/data/docker` with simple absolute paths. Omit the bind rows if all you need is `/data`. Use the example mount options. Avoid paths with spaces, symlinks and automount triggers.
+The helper manages the UUID-backed ext4 entry at `/data` and every ext4 row whose options include `x-wsl-physical-disk`. It restores direct child bind sources such as `/data/docker` with simple absolute paths. Omit the bind rows if all you need is `/data`. Use the example mount options. Avoid paths with spaces, symlinks and automount triggers.
+
+For more disks, start from [the two-disk fstab](examples/fstab.multi.example) and [the two-disk configuration](examples/disk.multi.example.json). Install `linux/data-disk-propagate@.service` as well and enable one instance per extra mount point, for example `sudo systemctl enable "data-disk-propagate@$(systemd-escape --path /mnt/fast).service"`.
 
 ```sh
 sudo install -m 0755 linux/data-disk-propagate /usr/local/sbin/
@@ -82,10 +94,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable data-disk-propagate.service
 ```
 
-You can check the example layout before editing the live mount table. This command validates the file and expected UUID without attaching or mounting a disk.
+You can check the example layout before editing the live mount table. This command validates the file and expected UUIDs and mount points without attaching or mounting a disk.
 
 ```sh
-./linux/data-disk-propagate --validate 00000000-0000-0000-0000-000000000000 examples/fstab.example
+./linux/data-disk-propagate --validate 00000000-0000-0000-0000-000000000000:/data examples/fstab.example
 ```
 
 ### 3. Preview and connect
@@ -99,10 +111,11 @@ The preview starts the configured distro and checks its fstab UUID. It skips dis
 
 ```sh
 sudo /usr/local/sbin/data-disk-propagate --check
+sudo /usr/local/sbin/data-disk-propagate --status
 findmnt -M /data
 ```
 
-An exit code of zero from `--check` confirms the configured mounts in that session. Start Docker only after its data directory is mounted. Configure service dependencies separately if Docker starts automatically.
+An exit code of zero from `--check` confirms the configured mounts in that session. As root, `--status` only reads and covers every session namespace it can find. Start Docker only after its data directory is mounted. Configure service dependencies separately if Docker starts automatically.
 
 ### 4. Optional scheduled reconnect
 
@@ -112,9 +125,13 @@ Keep the elevated task's scripts and configuration in a directory protected from
 
 ## Troubleshooting and removal
 
-Review `journalctl -u data-disk-propagate.service`. A conflicting mount stops repair. Inspect the source, UUID and bind root before changing it. If attachment fails after taking the disk offline, it stays offline.
+Start with `.\windows\Mount-DockerDisk.ps1 -Status` in Windows and `sudo data-disk-propagate --status` in Ubuntu. Unattended runs append to `windows\Mount-DockerDisk.log` and record their outcome in `windows\Mount-DockerDisk.status.json`. Review `journalctl -u 'data-disk-propagate*'` for the boot services. A conflicting mount stops repair in that session and is left in place. Inspect the source, UUID and bind root before changing it. If attachment fails after taking the disk offline, it stays offline. A disk that is missing does not stop the repair of the others, but the run still fails.
 
 To retire a manual setup, disable the Windows task, stop all writers, disable the service with `sudo systemctl disable --now data-disk-propagate.service` and remove the rows you added from fstab. Remove the installed helper and service, then run `sudo systemctl daemon-reload`. After stopping WSL workloads, detach the correct drive with `wsl --unmount \\.\PHYSICALDRIVE<N>`. Verify disk identity before restoring its Windows online state.
+
+## Tests
+
+`bash tests/check.sh` validates mount tables, the systemd units and the installer lifecycle offline. In Windows PowerShell, `.\tests\check.ps1` drives both PowerShell scripts with a stand-in `wsl.exe`. `sudo bash tests/integration.sh` formats loop-backed ext4 images and runs restart, partial attach, lost mount, conflict and diagnosis scenarios in private namespaces. It leaves the host's mounts, fstab and systemd alone. [Compare build and Docker workloads](docs/measurements.md#measure-your-own-workloads) on your drives with `tools/benchmark.sh`.
 
 [MIT license](LICENSE)
 

@@ -41,6 +41,6 @@ Verify both paths reference the expected partition in regular and elevated sessi
 
 ## Reconnect drill and rollback
 
-During a planned outage, close all WSL workloads and stop Docker. From Windows, `wsl --shutdown` stops **every** distribution. Run `.\windows\Mount-DockerDisk.ps1` and then `.\windows\Mount-DockerDisk.ps1 -Status`. Confirm both flags are true. Repeat the Linux checks above before starting writers. This drill is separate from the simulated tests in CI.
+During a planned outage, close all WSL workloads and stop Docker. From Windows, `wsl --shutdown` stops **every** distribution. Run `.\windows\Mount-DockerDisk.ps1` and then `.\windows\Mount-DockerDisk.ps1 -Status`. Confirm `Healthy: True` and resolve every `FAIL` line. Repeat the Linux checks above before starting writers. This drill is separate from the restart simulation on loop devices in `tests/integration.sh`.
 
 For rollback, disable the scheduled reconnect task and stop writers. Remove only the newly added binds and service override. Reload systemd, stop the corresponding bind mount units and verify there are no active mounts at the old paths in any session. Preserve any new data separately. Move the original trees back into place, verify them, then restart services. Leave the SSD copy intact until recovery is confirmed.
