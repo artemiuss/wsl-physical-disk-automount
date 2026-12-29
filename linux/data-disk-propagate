@@ -193,8 +193,12 @@ list_namespaces() {
             echo "$handle WSL init handle ${handle##*/}"
         done
     done
+    # A process in another user namespace, such as a sandbox started from a
+    # session, is not a WSL session. Leave its mounts alone.
+    userns=$(readlink /proc/1/ns/user)
     for p in $(pgrep '^Relay\(' ; pgrep -x SessionLeader ; pgrep -x login); do
         for q in $p $(pgrep -P "$p"); do
+            [ "$(readlink "/proc/$q/ns/user" 2>/dev/null)" = "$userns" ] || continue
             echo "/proc/$q/ns/mnt session process $q ($(cat "/proc/$q/comm" 2>/dev/null))"
         done
     done

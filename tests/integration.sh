@@ -59,7 +59,7 @@ work=$2 a=$3 b=$4 c=$5
 [ "$$" = 1 ] && [ "$(readlink /proc/1/ns/mnt)" = "$(readlink /proc/self/ns/mnt)" ] &&
     [ "$(readlink /proc/self/ns/mnt)" != "$6" ] || { echo 'Not in a private namespace' >&2; exit 1; }
 state=$work/state
-mkdir -p "$state" "$work/bin" "$work/stub"
+mkdir -p "$state" "$work/stub"
 pass() { echo "ok - $*"; }
 die() { echo "FAIL: $*" >&2; printf '%s\n' "${out-}" >&2; exit 1; }
 # Run a command and keep its combined output and exit code.
@@ -127,13 +127,17 @@ sleep 100000 &
 trap 'kill $! 2>/dev/null; exit 0' TERM
 wait
 HOLDER
+# Further arguments run first in the new namespace and exec the holder. The
+# copies live on the test's /run, which a user namespace can reach even when
+# a parent of $work is private to its owner.
+mkdir -m 0755 /run/it-holders
 holder() {
-    install -m 0755 "$work/holder" "$work/bin/$1"
-    unshare --mount --propagation private "$work/bin/$1" >/dev/null 2>&1 </dev/null &
+    local name=$1 tries=0; shift
+    install -m 0755 "$work/holder" "/run/it-holders/$name"
+    unshare --mount --propagation private "$@" "/run/it-holders/$name" >/dev/null 2>&1 </dev/null &
     held=$!
-    local tries=0
-    until [ "$(cat "/proc/$held/comm" 2>/dev/null)" = "$1" ] && [ -n "$(pgrep -P "$held")" ]; do
-        tries=$((tries + 1)); [ "$tries" -lt 100 ] || die "holder $1 did not start"; sleep 0.05
+    until [ "$(cat "/proc/$held/comm" 2>/dev/null)" = "$name" ] && [ -n "$(pgrep -P "$held")" ]; do
+        tries=$((tries + 1)); [ "$tries" -lt 100 ] || die "holder $name did not start"; sleep 0.05
     done
 }
 in_ns() { local pid=$1; shift; nsenter --mount="/proc/$pid/ns/mnt" -- "$@"; }
@@ -329,6 +333,22 @@ expect 0 'repair after a hidden child'; contains 'done: 1 namespace(s) fixed'
 complete 1 "$s2" "$r2"
 [ "$(in_ns "$r2" cat "$nested/marker")" = N ] || die 'nested bind hidden after repair'
 pass 'nested bind targets are mounted parents first, and a hidden child is detected'
+
+# 13. A session's child in its own user namespace, such as a sandbox, is not
+# a session. It lacks a mount but is neither repaired nor reported.
+# shellcheck disable=SC2016 # Expanded by the inner shell.
+holder login sh -c 'umount "$1" && exec unshare --user --map-root-user --mount "$2"' sh "$cache"; u1=$held
+[ "$(readlink "/proc/$u1/ns/user")" != "$(readlink /proc/1/ns/user)" ] || die 'sandbox holder shares the user namespace'
+run "$helper"
+expect 0 'sandboxed session'; contains 'done: 0 namespace(s) fixed'
+absent "$u1" "$cache"
+# Disk B still carries the ext4 error flag from scenario 10.
+run "$helper" --status
+if printf '%s\n' "$out" | grep -q '^FAIL	namespace' || printf '%s\n' "$out" | grep -qF "session process $u1 "; then
+    die 'sandboxed process was inspected'
+fi
+kill "$u1"; wait "$u1" 2>/dev/null || :
+pass 'a session process in another user namespace is left alone'
 
 kill "$s2" "$r2"; wait "$s2" "$r2" 2>/dev/null || :
 unmount_all 1
