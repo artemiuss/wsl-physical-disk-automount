@@ -254,6 +254,43 @@ try {
 
     'Multiple disk, preview and failure checks passed'
 
+    # Declining at the -Confirm prompt is not recorded as a success. A child
+    # process answers the prompts from stdin, so it needs its own stand-ins.
+    Reset-State
+    $flatConfig = Join-Path $work 'flat.json'
+    $wrapper = Join-Path $work 'confirm.ps1'
+    Set-Content -LiteralPath $wrapper -Encoding UTF8 -Value @'
+param($Mount, $Config, $Log, $Fake, $State)
+$ErrorActionPreference = 'Stop'
+$env:FAKE_WSL_STATE = $State
+Import-Module Storage
+$global:Disks = @([pscustomobject]@{ Number = 3; UniqueId = 'Fixture-A'; SerialNumber = 'SER-A'; FriendlyName = 'Mock SSD 3'
+    Size = 1000; IsOffline = $false; IsBoot = $false; IsSystem = $false })
+function global:Get-Disk { $global:Disks }
+function global:Set-Disk { param($InputObject, $Number, $IsOffline) throw 'Set-Disk must not run after a declined prompt.' }
+& $Mount -ConfigPath $Config -LogPath $Log -WslExe $Fake -Confirm
+'@
+    $psi = New-Object Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $psi.Arguments = ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Mount "{1}" -Config "{2}" -Log "{3}" -Fake "{4}" -State "{5}"' -f
+        $wrapper, $mount, $flatConfig, $log, $fake, $state)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $child = [Diagnostics.Process]::Start($psi)
+    $stdout = $child.StandardOutput.ReadToEndAsync()
+    $stderr = $child.StandardError.ReadToEndAsync()
+    # Two prompts are expected: attach and repair. Spare answers are ignored.
+    1..5 | ForEach-Object { $child.StandardInput.WriteLine('n') }
+    $child.StandardInput.Close()
+    if (-not $child.WaitForExit(120000)) { $child.Kill(); throw 'The -Confirm run did not finish.' }
+    $saved = Get-Content $statusFile -Raw | ConvertFrom-Json
+    Assert-True ($child.ExitCode -eq 0) "declined run exit code $($child.ExitCode): $($stdout.Result) $($stderr.Result)"
+    Assert-True (-not $saved.Succeeded -and $saved.Message -like '*Declined*attaching disk 3*repairing the mounts*') "declined run recorded: $($saved.Message)"
+    $calls = @(Get-Calls)
+    Assert-True (@($calls -like '*--mount*').Count -eq 0 -and @($calls -like '*|-ec|*').Count -eq 0) 'declined run changed nothing'
+    'Confirmation checks passed'
+
     # -Status reads only. Healthy, then a failing task and a missing mount.
     Reset-State
     $global:MockDisks = @((New-MockDisk 3 'Fixture-A' 'SER-A' $true), (New-MockDisk 7 'Fixture-B' 'SER-B' $true))

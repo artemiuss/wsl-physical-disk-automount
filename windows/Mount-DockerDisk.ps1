@@ -143,7 +143,10 @@ function Connect-DataDisk($Disk) {
         Write-Log "Disk $($Disk.FsUuid) is already attached to the WSL VM."
         return
     }
-    if (-not $PSCmdlet.ShouldProcess("Disk $($target.Number)", 'Take offline and attach to WSL')) { return }
+    if (-not $PSCmdlet.ShouldProcess("Disk $($target.Number)", 'Take offline and attach to WSL')) {
+        $script:declined += "attaching disk $($target.Number)"
+        return
+    }
     # Disk numbers can change. Take the verified object offline and check
     # its identity again before using a physical drive number with wsl.exe.
     if (-not $target.IsOffline) { Set-Disk -InputObject $target -IsOffline $true }
@@ -330,6 +333,7 @@ try {
 
     # One missing drive must not keep the others from being connected.
     $problems = @()
+    $script:declined = @()
     $safeToRepair = $true
     foreach ($disk in $config.Disks) {
         try { Connect-DataDisk $disk }
@@ -345,14 +349,24 @@ try {
             }
         }
     }
-    if ($safeToRepair -and $PSCmdlet.ShouldProcess($distro, 'Repair data mounts')) {
-        # An attached disk can still be missing from a session's mount
-        # namespace. Run the same repair on every successful attach check.
-        $result = Invoke-Wsl @('-d', $distro, '-u', 'root', '--exec', '/bin/sh', '-ec', "$helper && $helper --check")
-        $result.Output | ForEach-Object { Write-Log $_ }
-        if ($result.ExitCode -ne 0) { $problems += "Could not verify the WSL data mounts (exit code $($result.ExitCode))." }
+    if ($safeToRepair) {
+        if ($PSCmdlet.ShouldProcess($distro, 'Repair data mounts')) {
+            # An attached disk can still be missing from a session's mount
+            # namespace. Run the same repair on every successful attach check.
+            $result = Invoke-Wsl @('-d', $distro, '-u', 'root', '--exec', '/bin/sh', '-ec', "$helper && $helper --check")
+            $result.Output | ForEach-Object { Write-Log $_ }
+            if ($result.ExitCode -ne 0) { $problems += "Could not verify the WSL data mounts (exit code $($result.ExitCode))." }
+        } else {
+            $script:declined += 'repairing the mounts'
+        }
     }
     if ($problems.Count) { throw ($problems -join ' ') }
+    if ($script:declined.Count -and -not $WhatIfPreference) {
+        $message = "Not verified. Declined at the confirmation prompt: $($script:declined -join ', ')."
+        Write-Log $message
+        Save-RunStatus $false $message
+        return
+    }
     Save-RunStatus $true 'Disks attached and mounts verified.'
 } catch {
     Write-Log "FAILED: $($_.Exception.Message)"
