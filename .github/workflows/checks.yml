@@ -28,7 +28,7 @@ jobs:
       - name: Run isolated Linux tests
         run: bash tests/check.sh
       - name: ShellCheck
-        run: shellcheck linux/data-disk-propagate linux/setup.sh tests/check.sh tests/integration.sh
+        run: shellcheck linux/data-disk-propagate linux/setup.sh tests/check.sh tests/integration.sh tools/benchmark.sh
 
   recovery:
     runs-on: ubuntu-latest
