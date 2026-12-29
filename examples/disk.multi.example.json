@@ -1,0 +1,21 @@
+{
+  "Distro": "Ubuntu",
+  "Disks": [
+    {
+      "UniqueId": "REPLACE_ME",
+      "Serial": "REPLACE_ME",
+      "FsUuid": "00000000-0000-0000-0000-000000000000",
+      "MinimumSize": 999000000000,
+      "MaximumSize": 1001000000000,
+      "MountPoint": "/data"
+    },
+    {
+      "UniqueId": "REPLACE_ME_TOO",
+      "Serial": "REPLACE_ME_TOO",
+      "FsUuid": "11111111-1111-1111-1111-111111111111",
+      "MinimumSize": 499000000000,
+      "MaximumSize": 501000000000,
+      "MountPoint": "/mnt/fast"
+    }
+  ]
+}

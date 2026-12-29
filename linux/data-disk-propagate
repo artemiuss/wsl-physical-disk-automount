@@ -1,134 +1,453 @@
 #!/bin/sh
-# Restore an ext4 mount and its direct bind mounts in WSL session namespaces.
+# Restore dedicated ext4 disks and their direct bind mounts in WSL session
+# mount namespaces, and diagnose them. /etc/fstab is the only configuration.
+#
+# A managed disk is an ext4 row with a UUID= source that either carries the
+# x-wsl-physical-disk option or is mounted at /data. Bind rows whose source is
+# a direct child of a managed mount point are restored with it.
 set -eu
 SELF=$(readlink -f "$0")
-DATA=/data
+HELPER=/usr/local/sbin/data-disk-propagate
+MARK=x-wsl-physical-disk
 fail() { echo "$*" >&2; exit 1; }
+usage() {
+    fail "usage: ${0##*/} [--check [UUID...] | --fix [UUID...] | --status | --validate UUID[:PATH][,UUID[:PATH]...] [fstab]]"
+}
+
+mode=${1-}
+[ "$#" = 0 ] || shift
+case "$mode" in ''|--check|--fix|--status|--validate) ;; *) usage ;; esac
 
 # An alternate table is accepted only by read-only validation.
 table=/etc/fstab
-if [ "${1-}" = --validate ]; then
-    table=${3-/etc/fstab}
-fi
-[ -r "$table" ] || fail "Cannot read mount table"
+if [ "$mode" = --validate ] && [ "$#" -ge 2 ]; then table=$2; fi
+[ -r "$table" ] || fail "Cannot read $table"
 
-# Accept simple absolute paths only. Never evaluate fstab as shell input.
-UUID=$(awk '$1 !~ /^#/ && $2=="/data" {
-    if (++entries > 1 || $3!="ext4" || $1 !~ /^UUID=/) exit 1
-    print substr($1,6)
-}' "$table") || fail "Conflicting /data entry"
-printf '%s\n' "$UUID" | grep -Eq '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' ||
-    fail "Expected one UUID entry for /data in /etc/fstab"
-DEV=/dev/disk/by-uuid/$UUID
-BINDS=$(awk '$1 ~ /^\/data\// && $4 ~ /(^|,)bind(,|$)/ {
-    if ($1 !~ /^\/data\/[a-zA-Z0-9_.-]+$/ || $2 !~ /^\/[a-zA-Z0-9_.\/-]+$/ ||
-        $1 ~ /\/\.\.?$/ || $2 ~ /\/\.\.?(\/|$)/ || $2 ~ /^\/data(\/|$)/ ||
-        $2 ~ /\/$/ || seen[$2]++) exit 1
-    print $1, $2
-}' "$table") || fail "Invalid or duplicate bind path in /etc/fstab"
+# Never evaluate fstab as shell input. Only simple absolute paths are accepted,
+# so the lines printed here can be split on spaces.
+LAYOUT=$(awk -v mark="$MARK" '
+function err(m) { print "error " m; failed = 1; exit 1 }
+function opt(list, name,   n, i, a) {
+    n = split(list, a, ",")
+    for (i = 1; i <= n; i++) if (a[i] == name) return 1
+    return 0
+}
+function simple(p) { return p ~ /^(\/[A-Za-z0-9_.-]+)+$/ && p !~ /\/\.\.?(\/|$)/ }
+function uuid(s,   u) {
+    if (s !~ /^UUID=/) return ""
+    u = substr(s, 6)
+    if (length(u) != 36 || u !~ /^[a-f0-9-]+$/) return ""
+    if (substr(u, 9, 1) substr(u, 14, 1) substr(u, 19, 1) substr(u, 24, 1) != "----") return ""
+    if (gsub(/-/, "-", u) != 4) return ""
+    return u
+}
+function under(p, root) { return index(p, root "/") == 1 }
+$1 !~ /^#/ && NF >= 2 {
+    n++; src[n] = $1; dst[n] = $2; typ[n] = $3; opts[n] = $4
+    rows[$2]++
+    if (opt($4, mark)) marked++
+}
+END {
+    if (failed) exit 1
+    for (i = 1; i <= n; i++) {
+        if (!opt(opts[i], mark)) {
+            if (dst[i] != "/data") continue
+            # With marked rows present, an unrelated /data row is left alone.
+            if (marked && (uuid(src[i]) == "" || typ[i] != "ext4")) continue
+        }
+        if (rows[dst[i]] > 1) err("Conflicting fstab rows for " dst[i])
+        if (typ[i] != "ext4") err(dst[i] ": expected an ext4 filesystem")
+        u = uuid(src[i])
+        if (u == "") err(dst[i] ": expected a lower-case UUID= source")
+        if (!simple(dst[i])) err(dst[i] ": use a simple absolute mount point")
+        if (seen[u]++) err("UUID " u " is configured twice")
+        m++; root[m] = dst[i]; id[m] = u
+    }
+    if (!m) err("Expected a UUID ext4 row for /data or rows marked " mark)
+    for (a = 1; a <= m; a++)
+        for (b = 1; b <= m; b++)
+            if (a != b && under(root[a], root[b])) err("Nested managed mount points " root[b] " and " root[a])
+    for (a = 1; a <= m; a++) print "disk", id[a], root[a]
+    for (i = 1; i <= n; i++) {
+        if (!opt(opts[i], "bind")) continue
+        owner = ""
+        for (a = 1; a <= m; a++) if (under(src[i], root[a])) owner = root[a]
+        if (owner == "") continue
+        name = substr(src[i], length(owner) + 2)
+        if (name !~ /^[A-Za-z0-9_.-]+$/ || name == "." || name == "..")
+            err("Bind source " src[i] " must be a direct child of " owner)
+        if (!simple(dst[i]) || rows[dst[i]] > 1) err("Invalid or duplicate bind target " dst[i])
+        for (a = 1; a <= m; a++)
+            if (dst[i] == root[a] || under(dst[i], root[a]) || under(root[a], dst[i]))
+                err("Bind target " dst[i] " overlaps managed mount point " root[a])
+        for (b = 1; b <= binds; b++)
+            if (under(dst[i], bindpoint[b]) || under(bindpoint[b], dst[i]))
+                err("Nested bind targets " bindpoint[b] " and " dst[i])
+        bindpoint[++binds] = dst[i]
+        print "bind", src[i], dst[i], owner
+    }
+}' "$table") || {
+    reason=$(printf '%s\n' "$LAYOUT" | sed -n 's/^error //p')
+    if [ "$mode" = --status ]; then
+        printf 'FAIL\tfstab\t%s\t%s\n' "${reason:-Cannot parse $table}" "Fix $table as described in the README"
+        exit 1
+    fi
+    fail "${reason:-Cannot parse $table}"
+}
+DISKS=$(printf '%s\n' "$LAYOUT" | sed -n 's/^disk //p')
+BINDS=$(printf '%s\n' "$LAYOUT" | sed -n 's/^bind //p')
+
+under() { case "$1" in "$2"/*) return 0 ;; esac; return 1; }
+unit_for() { systemd-escape --path --suffix=mount "$1"; }
+
+# Print "uuid mount-point" rows for the requested UUIDs, or for every disk.
+select_disks() {
+    if [ "$#" = 0 ]; then printf '%s\n' "$DISKS"; return 0; fi
+    for want in "$@"; do
+        printf '%s\n' "$DISKS" | awk -v u="$want" '$1 == u { print; found = 1 } END { exit !found }' ||
+            fail "Partition UUID $want is not configured in $table"
+    done
+}
 
 # Compare device and filesystem root. Another ext4 disk is not a match.
 check_mount() {
     row=$(findmnt -rn -M "$1" -o SOURCE,FSTYPE,FSROOT | tail -n 1)
     [ "$row" = "$2 ext4 $3" ]
 }
+problem() { echo "$*" >&2; status=1; }
 ensure_mount() {
-    src=$1 target=$2 root=$3
-    expected="$device"
-    if [ "$root" != / ]; then expected="${device}[$root]"; fi
-    if check_mount "$target" "$expected" "$root"; then return 0; fi
-    [ "$mode" = --fix ] || fail "Missing or incorrect mount at $target"
-    if findmnt -rn -M "$target" >/dev/null; then fail "Unexpected mount at $target"; fi
-    [ -d "$target" ] && [ "$(readlink -f "$target")" = "$target" ] || fail "Check $target"
+    # POSIX shell function assignments are global. Never overwrite the
+    # caller's disk root while checking a filesystem root such as "/".
+    target=$1 expected=$2 fsroot=$3 bind_source=${4-}
+    if check_mount "$target" "$expected" "$fsroot"; then return 0; fi
+    if [ "$mode" = --check ]; then problem "$target: missing or incorrect mount"; return 1; fi
+    if findmnt -rn -M "$target" >/dev/null; then problem "$target: unexpected mount left in place"; return 1; fi
+    if [ ! -d "$target" ] || [ "$(readlink -f "$target")" != "$target" ]; then
+        problem "$target: mount point is missing or not a plain directory"; return 1
+    fi
+    if [ -n "$bind_source" ] && { [ ! -d "$bind_source" ] || [ "$(readlink -f "$bind_source")" != "$bind_source" ]; }; then
+        problem "$target: bind source $bind_source is missing on the disk"; return 1
+    fi
     # Use the configured mount options, including bind, from /etc/fstab.
-    if [ "$root" != / ]; then
-        [ -d "$src" ] && [ "$(readlink -f "$src")" = "$src" ] || fail "Check $src"
-    fi
-    mount "$target"
-    check_mount "$target" "$expected" "$root" || fail "Verification failed for $target"
+    mount "$target" || { problem "$target: mount failed"; return 1; }
+    check_mount "$target" "$expected" "$fsroot" || { problem "$target: verification failed"; return 1; }
 }
 
-mode=${1-}
+# --check and --fix work on the current mount namespace only.
+check_disks() {
+    status=0
+    selected=$(select_disks "$@")
+    while read -r uuid root; do
+        [ -n "$uuid" ] || continue
+        if [ ! -b "/dev/disk/by-uuid/$uuid" ]; then
+            problem "$root: partition UUID=$uuid is not attached"; continue
+        fi
+        device=$(readlink -f "/dev/disk/by-uuid/$uuid")
+        # Binds from an unmounted disk would expose the empty mount point.
+        ensure_mount "$root" "$device" / || continue
+        while read -r source dest owner; do
+            [ "$owner" = "$root" ] || continue
+            ensure_mount "$dest" "${device}[/${source##*/}]" "/${source##*/}" "$source" || :
+        done <<BINDS
+$BINDS
+BINDS
+    done <<SELECTED
+$selected
+SELECTED
+    return "$status"
+}
+
+# WSL init keeps namespace handles for elevated and regular Windows launches.
+# Session processes and their children are inspected as well.
+list_namespaces() {
+    for init_pid in $(pgrep -P 1 '^init-systemd'); do
+        [ "$(readlink "/proc/$init_pid/exe" 2>/dev/null)" = /init ] || continue
+        for handle in /proc/"$init_pid"/fd/*; do
+            echo "$handle WSL init handle ${handle##*/}"
+        done
+    done
+    for p in $(pgrep '^Relay\(' ; pgrep -x SessionLeader ; pgrep -x login); do
+        for q in $p $(pgrep -P "$p"); do
+            echo "/proc/$q/ns/mnt session process $q ($(cat "/proc/$q/comm" 2>/dev/null))"
+        done
+    done
+}
+mount_namespace() {
+    ns=$(readlink "$1" 2>/dev/null) || return 1
+    case "$ns" in mnt:\[*\]) echo "$ns" ;; *) return 1 ;; esac
+}
+
+validate() {
+    # A legacy UUID list checks membership. With UUID:path, the same UUID
+    # on the wrong mount point is also an error, even if all drives exist.
+    printf '%s\n' "$DISKS" | awk -v list="$1" '
+        { points[$1] = $2 }
+        END {
+            n = split(list, specs, ",")
+            if (!n) exit 1
+            for (i = 1; i <= n; i++) {
+                count = split(specs[i], part, ":")
+                id = part[1]
+                if (!(id in points) || seen[id]++ || count > 2 ||
+                    (count == 2 && points[id] != part[2])) {
+                    print "No unique matching managed entry for " specs[i]
+                    exit 1
+                }
+            }
+            for (id in points) if (!(id in seen)) {
+                print "Missing Windows configuration for " id
+                exit 1
+            }
+        }' >&2 || fail "Check the partition UUIDs and mount points in $table"
+}
+
+repair() {
+    present='' failed=0
+    while read -r uuid root; do
+        if [ -b "/dev/disk/by-uuid/$uuid" ]; then
+            present="$present $uuid"
+        else
+            echo "$root: partition UUID=$uuid is not attached" >&2
+            failed=1
+        fi
+    done <<DISKS
+$DISKS
+DISKS
+    [ -n "$present" ] || fail "Missing data partition"
+
+    # shellcheck disable=SC2086 # UUIDs never contain spaces or globs.
+    if ! nsenter -t 1 -m -- "$SELF" --check $present; then
+        set --
+        for uuid in $present; do
+            root=$(printf '%s\n' "$DISKS" | awk -v u="$uuid" '$1 == u { print $2 }')
+            set -- "$@" "$(unit_for "$root")"
+            while read -r source dest owner; do
+                [ "$owner" = "$root" ] || continue
+                set -- "$@" "$(unit_for "$dest")"
+            done <<BINDS
+$BINDS
+BINDS
+        done
+        timeout 30 systemctl start "$@" || fail "Could not start mount units: $*"
+        # shellcheck disable=SC2086
+        nsenter -t 1 -m -- "$SELF" --check $present || fail "Check systemd mounts"
+    fi
+
+    # The boot service and the Windows task can run together. Serialize the
+    # private-namespace changes using the distro's /run tmpfs.
+    exec 9>/run/data-disk-propagate.lock
+    if ! flock -w 30 9; then
+        echo "could not lock the namespace repair" >&2
+        exit 1
+    fi
+
+    systemd_ns=$(readlink /proc/1/ns/mnt) || exit 1
+    done_ns=" $systemd_ns "
+    fixed=0
+    while read -r handle label; do
+        ns=$(mount_namespace "$handle") || continue
+        case "$done_ns" in *" $ns "*) continue ;; esac
+        # shellcheck disable=SC2086
+        if nsenter --mount="$handle" -- "$SELF" --check $present; then
+            done_ns="$done_ns$ns "
+        elif nsenter --mount="$handle" -- "$SELF" --fix $present; then
+            done_ns="$done_ns$ns "
+            fixed=$((fixed + 1))
+            echo "mounted the data disks into $ns (via $label)"
+        else
+            # A session process may have exited while we were examining it.
+            [ "$(readlink "$handle" 2>/dev/null)" = "$ns" ] || continue
+            echo "could not repair $ns (via $label)" >&2
+            failed=1
+        fi
+    done <<HANDLES
+$(list_namespaces)
+HANDLES
+
+    echo "done: $fixed namespace(s) fixed"
+    exit "$failed"
+}
+
+# ----- read-only diagnosis -------------------------------------------------
+report() {
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4-}"
+    if [ "$1" = FAIL ]; then bad=1; fi
+}
+service_for() {
+    if [ "$1" = /data ]; then echo data-disk-propagate.service
+    else echo "data-disk-propagate@$(systemd-escape --path "$1").service"; fi
+}
+# ext4 filesystems on attached non-virtual disks that are not configured.
+other_ext4() {
+    for link in /dev/disk/by-uuid/*; do
+        [ -b "$link" ] || continue
+        uuid=${link##*/}
+        printf '%s\n' "$DISKS" | awk -v u="$uuid" '$1 == u { f = 1 } END { exit !f }' && continue
+        dev=$(readlink -f "$link")
+        [ "$(blkid -o value -s TYPE "$dev" 2>/dev/null)" = ext4 ] || continue
+        disk=$(lsblk -dno PKNAME "$dev" 2>/dev/null) || disk=''
+        model=$(cat "/sys/class/block/${disk:-${dev##*/}}/device/model" 2>/dev/null) || model=''
+        case "$model" in *"Virtual Disk"*) continue ;; esac
+        printf '%s on %s, ' "$uuid" "$dev"
+    done
+}
+
+status_report() {
+    bad=0 present=''
+    is_root=no
+    if [ "$(id -u)" = 0 ]; then is_root=yes; fi
+    report OK fstab "$(printf '%s\n' "$DISKS" | grep -c .) managed disk(s) and $(printf '%s\n' "$BINDS" | grep -c . || :) bind mount(s) in $table"
+    [ "$is_root" = yes ] || report WARN access "Only this session was inspected" "sudo $HELPER --status"
+
+    if [ "$SELF" = "$HELPER" ]; then
+        perms=$(stat -c '%u %a' "$HELPER")
+        case "$perms" in
+            "0 "*[0145][0145]) report OK helper "$HELPER is owned by root and not writable by others" ;;
+            *) report FAIL helper "$HELPER can be changed by non-root users (owner and mode $perms)" \
+                "sudo chown root:root $HELPER && sudo chmod 0755 $HELPER" ;;
+        esac
+    elif [ ! -x "$HELPER" ]; then
+        report FAIL helper "The Windows task runs $HELPER, which is missing" \
+            "sudo install -m 0755 linux/data-disk-propagate /usr/local/sbin/"
+    elif ! cmp -s "$SELF" "$HELPER"; then
+        report WARN helper "$HELPER differs from $SELF" "Install the release you intend to run"
+    fi
+
+    have_systemd=no
+    if [ -d /run/systemd/system ]; then have_systemd=yes
+    else report FAIL systemd "systemd is not running in this distro" "Set systemd=true under [boot] in /etc/wsl.conf"; fi
+
+    while read -r uuid root; do
+        dev=/dev/disk/by-uuid/$uuid
+        if [ ! -b "$dev" ]; then
+            hint=$(other_ext4)
+            if [ -n "$hint" ]; then
+                report FAIL "disk $root" "Partition UUID=$uuid is not attached. Attached ext4 filesystems: ${hint%, }" \
+                    "If one of them is this disk, put its UUID into /etc/fstab and the Windows configuration"
+            else
+                report FAIL "disk $root" "Partition UUID=$uuid is not attached to the WSL VM" \
+                    "Run the Windows task or .\\windows\\Mount-DockerDisk.ps1 from elevated PowerShell"
+            fi
+            continue
+        fi
+        present="$present $uuid"
+        device=$(readlink -f "$dev")
+        if [ "$is_root" = yes ]; then
+            fstype=$(blkid -o value -s TYPE "$device" 2>/dev/null || :)
+            if [ "$fstype" != ext4 ]; then
+                report FAIL "disk $root" "$device holds ${fstype:-no recognised filesystem}, expected ext4" "Check the UUID in /etc/fstab"
+                continue
+            fi
+            state=$(dumpe2fs -h "$device" 2>/dev/null | sed -n 's/^Filesystem state:[[:space:]]*//p')
+            case "$state" in
+                *error*) report FAIL "disk $root" "ext4 on $device reports errors ($state)" \
+                    "Back up, stop writers, detach the disk and run e2fsck on it" ;;
+                *) report OK "disk $root" "UUID=$uuid is attached as $device" ;;
+            esac
+        else
+            report OK "disk $root" "UUID=$uuid is attached as $device"
+        fi
+        if [ "$have_systemd" = yes ]; then
+            for path in "$root" $(printf '%s\n' "$BINDS" | awk -v r="$root" '$3 == r { print $2 }'); do
+                unit=$(unit_for "$path")
+                case "$(systemctl show -p ActiveState --value "$unit" 2>/dev/null)" in
+                    active) ;;
+                    failed) report FAIL "unit $unit" "$path failed to mount in systemd" \
+                        "sudo systemctl reset-failed $unit && sudo $HELPER" ;;
+                    *) report WARN "unit $unit" "systemd has not mounted $path" "sudo $HELPER" ;;
+                esac
+            done
+            service=$(service_for "$root")
+            if systemctl is-enabled "$service" >/dev/null 2>&1 ||
+                { [ "$root" = /data ] && systemctl is-enabled data-disk-propagate@data.service >/dev/null 2>&1; }; then
+                if systemctl is-failed "$service" >/dev/null 2>&1; then
+                    report WARN "service $service" "The last boot repair failed" "journalctl -u $service"
+                fi
+            else
+                report WARN "service $service" "Not enabled. Sessions that miss a late attach wait for the Windows task" \
+                    "sudo systemctl enable $service"
+            fi
+        fi
+        if [ "$is_root" = yes ] && options=$(nsenter -t 1 -m -- findmnt -rn -M "$root" -o OPTIONS 2>/dev/null); then
+            case ",$options," in *,ro,*) report FAIL "disk $root" "Mounted read-only, possibly after ext4 errors" \
+                "Check journalctl -k for EXT4-fs messages before writing to it" ;; esac
+            used=$(nsenter -t 1 -m -- df -P "$root" 2>/dev/null | awk 'NR == 2 { sub(/%/, "", $5); print $5 }')
+            if [ -n "$used" ] && [ "$used" -ge 90 ]; then
+                report WARN "disk $root" "$used% of the filesystem is used" "Free space on $root"
+            fi
+            while read -r source dest owner; do
+                [ "$owner" = "$root" ] || continue
+                if ! nsenter -t 1 -m -- test -d "$source"; then
+                    report FAIL "bind $dest" "Source $source is missing on the disk" "Restore or create $source"
+                fi
+                if ! nsenter -t 1 -m -- test -d "$dest"; then
+                    report FAIL "bind $dest" "Mount point $dest is missing" "sudo mkdir -p $dest"
+                fi
+            done <<BINDS
+$BINDS
+BINDS
+        fi
+    done <<DISKS
+$DISKS
+DISKS
+
+    if [ -n "$present" ]; then
+        if [ "$is_root" = yes ]; then
+            seen=''
+            while read -r handle label; do
+                ns=$(mount_namespace "$handle") || continue
+                case " $seen " in *" $ns "*) continue ;; esac
+                seen="$seen $ns"
+                # shellcheck disable=SC2086
+                if out=$(nsenter --mount="$handle" -- "$SELF" --check $present 2>&1); then
+                    report OK "namespace $ns" "$label: all mounts present"
+                elif [ "$(readlink "$handle" 2>/dev/null)" = "$ns" ]; then
+                    report FAIL "namespace $ns" "$label: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//; s/;/; /g')" "sudo $HELPER"
+                fi
+            done <<HANDLES
+/proc/1/ns/mnt systemd (PID 1)
+$(list_namespaces)
+HANDLES
+        else
+            # shellcheck disable=SC2086
+            if out=$("$SELF" --check $present 2>&1); then
+                report OK "namespace" "This session: all mounts present"
+            else
+                report FAIL "namespace" "This session: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//; s/;/; /g')" "sudo $HELPER"
+            fi
+        fi
+    fi
+
+    # Docker must not start on an empty mount point when its data root moved.
+    if [ "$have_systemd" = yes ] && systemctl cat docker.service >/dev/null 2>&1; then
+        data_root=/var/lib/docker
+        if [ -r /etc/docker/daemon.json ]; then
+            configured=$(sed -n 's/.*"data-root"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /etc/docker/daemon.json | head -n 1)
+            data_root=${configured:-$data_root}
+        fi
+        holder=''
+        for path in $(printf '%s\n' "$DISKS" | awk '{ print $2 }') $(printf '%s\n' "$BINDS" | awk '{ print $2 }'); do
+            if [ "$data_root" = "$path" ] || under "$data_root" "$path"; then holder=$path; fi
+        done
+        if [ -n "$holder" ]; then
+            covered=no
+            for path in $(systemctl show -p RequiresMountsFor --value docker.service 2>/dev/null); do
+                if [ "$path" = "$holder" ] || under "$path" "$holder"; then covered=yes; fi
+            done
+            if [ "$covered" = yes ]; then
+                report OK docker "docker.service waits for $holder"
+            else
+                report WARN docker "docker.service can start before $holder is mounted" \
+                    "sudo systemctl edit docker.service and add RequiresMountsFor=$data_root under [Unit]"
+            fi
+        fi
+    fi
+    return "$bad"
+}
+
 case "$mode" in
---validate)
-    [ "$UUID" = "${2-}" ] || fail "Configured UUID differs from /etc/fstab"
-    exit 0 ;;
---check|--fix)
-    [ -b "$DEV" ] || fail "Missing data partition"
-    device=$(readlink -f "$DEV")
-    ensure_mount "$DEV" "$DATA" /
-    while read -r source dest; do
-        [ -n "$source" ] || continue
-        ensure_mount "$source" "$dest" "/${source##*/}"
-    done <<BINDS
-$BINDS
-BINDS
-    exit 0 ;;
-'') ;;
-*) fail "usage: $0 [--check|--validate UUID [fstab]|--fix]" ;;
+--validate) validate "${1-}" ;;
+--check|--fix) check_disks "$@" ;;
+--status) status_report ;;
+'') repair ;;
 esac
-
-[ -b "$DEV" ] || fail "Missing data partition"
-failed=0
-if ! nsenter -t 1 -m -- "$SELF" --check; then
-    set -- data.mount
-    while read -r source dest; do
-        [ -n "$source" ] || continue
-        unit=$(systemd-escape --path --suffix=mount "$dest")
-        set -- "$@" "$unit"
-    done <<BINDS
-$BINDS
-BINDS
-    timeout 30 systemctl start "$@" || fail "Could not start mount units"
-    nsenter -t 1 -m -- "$SELF" --check || fail "Check systemd mounts"
-fi
-
-# The boot service and the Windows task can run together. Serialize the
-# private-namespace changes using the distro's /run tmpfs.
-exec 9>/run/data-disk-propagate.lock
-if ! flock -w 30 9; then
-    echo "could not lock the /data namespace repair" >&2
-    exit 1
-fi
-
-systemd_ns=$(readlink /proc/1/ns/mnt) || exit 1
-done_ns=" $systemd_ns "
-fixed=0
-
-fix_namespace() {
-    handle=$1
-    ns=$(readlink "$handle" 2>/dev/null) || return 0
-    case "$ns" in mnt:\[*\]) ;; *) return 0 ;; esac
-    case "$done_ns" in *" $ns "*) return 0 ;; esac
-    if nsenter --mount="$handle" -- "$SELF" --check; then
-        done_ns="$done_ns$ns "
-    elif nsenter --mount="$handle" -- "$SELF" --fix; then
-        done_ns="$done_ns$ns "
-        fixed=$((fixed + 1))
-        echo "mounted /data into $ns (via $handle)"
-    else
-        # A session process may have exited while we were examining it.
-        [ "$(readlink "$handle" 2>/dev/null)" = "$ns" ] || return 0
-        echo "could not mount /data into $ns (via $handle)" >&2
-        return 1
-    fi
-}
-
-# WSL's init keeps namespace handles for elevated and unelevated Windows
-# launches. Repair those directly, even when no session is using one of them.
-for init_pid in $(pgrep -P 1 '^init-systemd'); do
-    [ "$(readlink "/proc/$init_pid/exe" 2>/dev/null)" = /init ] || continue
-    for handle in /proc/"$init_pid"/fd/*; do
-        fix_namespace "$handle" || failed=1
-    done
-done
-
-# Also retain discovery through WSL session processes and their children.
-for p in $(pgrep '^Relay\(' ; pgrep -x SessionLeader ; pgrep -x login); do
-    for q in $p $(pgrep -P "$p"); do
-        fix_namespace "/proc/$q/ns/mnt" || failed=1
-    done
-done
-
-echo "done: $fixed namespace(s) fixed"
-exit "$failed"

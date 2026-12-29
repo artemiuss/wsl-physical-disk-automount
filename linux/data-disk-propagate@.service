@@ -1,0 +1,15 @@
+# Instance per additional managed mount point, for example
+# data-disk-propagate@mnt-fast.service for /mnt/fast. /data uses
+# data-disk-propagate.service.
+[Unit]
+Description=Mount %f into WSL session mount namespaces that missed it
+Documentation=file:/usr/local/sbin/data-disk-propagate
+After=%i.mount
+ConditionPathIsMountPoint=%f
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/data-disk-propagate
+
+[Install]
+WantedBy=%i.mount

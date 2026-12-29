@@ -1,0 +1,7 @@
+# Two dedicated disks. Mark every managed disk with x-wsl-physical-disk.
+# A UUID row at /data is managed even without the marker, as in v0.2.
+UUID=00000000-0000-0000-0000-000000000000 /data ext4 defaults,noatime,nofail,x-systemd.device-timeout=15s,x-wsl-physical-disk 0 2
+UUID=11111111-1111-1111-1111-111111111111 /mnt/fast ext4 defaults,noatime,nofail,x-systemd.device-timeout=15s,x-wsl-physical-disk 0 2
+/data/docker /var/lib/docker none bind,nofail,x-systemd.requires-mounts-for=/data 0 0
+/data/projects /srv/projects none bind,nofail,x-systemd.requires-mounts-for=/data 0 0
+/mnt/fast/cache /srv/cache none bind,nofail,x-systemd.requires-mounts-for=/mnt/fast 0 0
