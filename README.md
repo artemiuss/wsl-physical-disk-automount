@@ -60,7 +60,7 @@ Each line starts with `OK`, `WARN` or `FAIL`, and problems come with a suggested
 
 ### Upgrading from v0.2
 
-Scheduled runs of v0.1.0 and v0.2.0 stopped with exit code 1 before checking anything, so the task never reattached the disk. Windows PowerShell 5.1 can leave `$PSScriptRoot` empty in the parameter defaults of an advanced script started with `-File`, which is how the launcher starts it. Copy the new `windows` scripts over the old ones, keep `disk.local.json`, and install the new helper with `sudo install -m 0755 linux/data-disk-propagate /usr/local/sbin/`. Then run `-Status` and check that the task's last result is `0`.
+Scheduled runs of v0.1.0 and v0.2.0 can stop with exit code 1 before checking anything, and then the task cannot reattach the disk. Windows PowerShell 5.1 can leave `$PSScriptRoot` empty in the parameter defaults of an advanced script started with `-File`, which is how the launcher starts it. Copy the new `windows` scripts over the old ones, keep `disk.local.json`, and install the new helper with `sudo install -m 0755 linux/data-disk-propagate /usr/local/sbin/`. Then run `-Status` and check that the task's last result is `0`.
 
 For an installer-managed setup, stop writers and reverse dependent bind migrations before running `.\Uninstall.ps1`. This removes the managed task, service, helper, configuration and installer-created fstab entry. It leaves data and active mounts in place. Detach separately when safe.
 

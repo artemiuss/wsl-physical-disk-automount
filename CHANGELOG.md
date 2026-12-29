@@ -2,7 +2,7 @@
 
 ## v0.3.0
 
-- Fix scheduled runs, which stopped with exit code 1 before checking anything since v0.1.0. Windows PowerShell 5.1 (observed on build 26100) leaves `$PSScriptRoot` empty in the parameter defaults of an advanced script started with `-File`, so the task never reattached the disk. Upgrade the Windows scripts in place.
+- Fix scheduled runs, which could stop with exit code 1 before checking anything since v0.1.0. Windows PowerShell 5.1 leaves `$PSScriptRoot` empty in the parameter defaults of an advanced script started with `-File`, which is how the launcher starts it. This was reproduced on build 26100, where the task reported exit code 1 on every run and could not reattach the disk. Upgrade the Windows scripts in place.
 - Manage several dedicated disks. List them in a `Disks` array and mark extra fstab rows with `x-wsl-physical-disk`. Each extra mount point gets a `data-disk-propagate@` boot service. Flat v0.2 configurations, the `/data` row and the v0.2 unit keep working.
 - Repair the disks that are attached when another one is missing, and report the missing one. A disk that fails its identity checks is never attached, and repair is skipped while its UUID is visible.
 - `-Status` prints actionable checks: configuration, disk identity and state, the scheduled task's last result, the last unattended run, VBScript and the Linux side. `data-disk-propagate --status` reads fstab, attachment, ext4 errors, read-only mounts, free space, systemd units, bind sources, Docker's mount dependency and every session namespace.
