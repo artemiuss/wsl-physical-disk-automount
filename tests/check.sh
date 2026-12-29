@@ -263,3 +263,14 @@ setup remove "$uuid2"
 cmp "$temp/original" "$stage/etc/fstab"
 test ! -e "$stage/etc/wsl-physical-disk-automount"
 echo 'Installer lifecycle checks passed'
+
+# The benchmark accepts a directory with spaces. Tiny sizes keep it quick.
+if command -v cc >/dev/null && command -v make >/dev/null; then
+    mkdir "$temp/bench dir"
+    (cd "$temp" && bash "$root/tools/benchmark.sh" "$temp/bench dir" --files 3 --build 1 --mb 1 --runs 1) > "$temp/bench.out"
+    grep -Eq '^\| create small files +\| +[0-9]+ \|$' "$temp/bench.out"
+    grep -Eq '^\| parallel C build .*\| +[0-9]+ \|$' "$temp/bench.out"
+    echo 'Benchmark checks passed'
+else
+    echo 'No C compiler or make, benchmark check skipped'
+fi

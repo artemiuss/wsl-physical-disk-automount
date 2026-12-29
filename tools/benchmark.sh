@@ -45,9 +45,12 @@ timed() {
     fi
 }
 create_files() {
+    local d=0
     mkdir -p "$1"
-    awk -v dir="$1" -v n="$2" 'BEGIN {
-        for (d = 0; d * 500 < n; d++) system("mkdir -p " dir "/d" d)
+    while [ $((d * 500)) -lt "$2" ]; do mkdir -p "$1/d$d"; d=$((d + 1)); done
+    # ENVIRON keeps backslashes and spaces in the path as they are.
+    DIR=$1 awk -v n="$2" 'BEGIN {
+        dir = ENVIRON["DIR"]
         for (i = 0; i < n; i++) {
             f = dir "/d" int(i / 500) "/f" i ".c"
             printf "int f%d(int x) { return x * %d + %d; }\n", i, i % 97, i > f
