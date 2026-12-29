@@ -13,12 +13,14 @@ HELPER=/usr/local/sbin/data-disk-propagate
 MARK=x-wsl-physical-disk
 fail() { echo "$*" >&2; exit 1; }
 usage() {
-    fail "usage: ${0##*/} [--check [UUID...] | --fix [UUID...] | --service MOUNT_POINT | --status | --validate UUID[:PATH][,UUID[:PATH]...] [fstab]]"
+    echo "usage: ${0##*/} [--check [UUID...] | --fix [UUID...] | --service MOUNT_POINT | --status | --validate UUID[:PATH][,UUID[:PATH]...] [fstab]]" >&2
+    exit 2
 }
 
 mode=${1-}
 [ "$#" = 0 ] || shift
-case "$mode" in ''|--check|--fix|--status|--validate) ;; --service) [ "$#" = 1 ] || usage ;; *) usage ;; esac
+# An empty mount point would otherwise mean a full repair.
+case "$mode" in ''|--check|--fix|--status|--validate) ;; --service) [ "$#" = 1 ] && [ -n "$1" ] || usage ;; *) usage ;; esac
 
 # An alternate table is accepted only by read-only validation.
 table=/etc/fstab

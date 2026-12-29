@@ -166,8 +166,12 @@ MOUNT
     "$fake/helper" --fix "$uuid" 2>"$fake/err" && exit 1
     grep -q 'skipped because .*/srv/projects is not mounted' "$fake/err"
     if grep -q inner "$fake/calls"; then exit 1; fi
-    fails "$fake/helper" --service
-    fails "$fake/helper" --service "$fake/data" extra
+    for args in --service "--service $fake/data extra" "--service ''" --unknown; do
+        eval "set -- $args"
+        rc=0; "$fake/helper" "$@" 2>"$fake/err" || rc=$?
+        # An empty mount point must not fall back to a full repair.
+        if [ "$rc" != 2 ] || ! grep -q '^usage: ' "$fake/err"; then echo "Expected usage and exit 2 for: $args" >&2; exit 1; fi
+    done
 )
 echo 'Two disks, three bind mounts, repeated repair and conflict checks passed'
 
