@@ -22,7 +22,7 @@ if [ "${1-}" != --inner ]; then
     [ -d /dev/disk ] || { echo 'Expected /dev/disk' >&2; exit 1; }
     work=$(mktemp -d "${TMPDIR:-/tmp}/wsl-automount-it.XXXXXXXX")
     chmod 755 "$work"
-    # shellcheck disable=SC2329 # Called by the EXIT trap.
+    # shellcheck disable=SC2317,SC2329 # Called by the EXIT trap.
     cleanup() {
         for image in "$work"/*.img; do
             [ -e "$image" ] || continue
@@ -56,8 +56,10 @@ fi
 # ----- inside the private namespaces; this shell is PID 1 -------------------
 work=$2 a=$3 b=$4 c=$5
 # Refuse to touch anything unless this really is a new namespace pair.
-[ "$$" = 1 ] && [ "$(readlink /proc/1/ns/mnt)" = "$(readlink /proc/self/ns/mnt)" ] &&
-    [ "$(readlink /proc/self/ns/mnt)" != "$6" ] || { echo 'Not in a private namespace' >&2; exit 1; }
+if [ "$$" != 1 ] || [ "$(readlink /proc/1/ns/mnt)" != "$(readlink /proc/self/ns/mnt)" ] ||
+    [ "$(readlink /proc/self/ns/mnt)" = "$6" ]; then
+    echo 'Not in a private namespace' >&2; exit 1
+fi
 state=$work/state
 mkdir -p "$state" "$work/stub"
 pass() { echo "ok - $*"; }

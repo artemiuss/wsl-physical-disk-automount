@@ -53,7 +53,7 @@ install_disks() {
     for path in "$helper" "$unit" "$template" "$marker"; do
         if [ -e "$path" ] || [ -L "$path" ]; then fail "Already present: $path. Setup does not take over a manual installation"; fi
     done
-    [ -f "$table" ] && [ ! -L "$table" ] || fail 'Expected a regular /etc/fstab'
+    if [ ! -f "$table" ] || [ -L "$table" ]; then fail 'Expected a regular /etc/fstab'; fi
     disks='' uuids='' first=yes
     for spec in "$@"; do
         case "$spec" in
@@ -167,7 +167,7 @@ DISKS
 
 remove_disks() {
     [ -d "$marker" ] || fail 'No installer-managed setup found'
-    [ -f "$table" ] && [ ! -L "$table" ] || fail 'Expected a regular /etc/fstab'
+    if [ ! -f "$table" ] || [ -L "$table" ]; then fail 'Expected a regular /etc/fstab'; fi
     if [ -f "$marker/disks" ]; then
         disks=$(cat "$marker/disks")
         owned=$(cat "$marker/owned-entries" 2>/dev/null || :)
