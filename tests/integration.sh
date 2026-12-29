@@ -166,7 +166,7 @@ absent() {
 }
 unmount_all() {
     local pid=$1 target
-    for target in $cache $B $projects $docker $A; do
+    for target in ${nested-} $cache $B $projects $docker $A; do
         if in_ns "$pid" findmnt -rn -M "$target" >/dev/null; then in_ns "$pid" umount "$target"; fi
     done
 }
@@ -299,6 +299,36 @@ in_ns "$s2" umount "$cache"
 wait "$first" || die "$(cat "$work/one.log")"
 complete 1 "$s2" "$r2"
 pass 'concurrent repairs are serialized'
+
+# 12. A bind target inside another one from the same disk, as v0.2 accepted.
+# The child row comes first in fstab and the parent is still mounted first.
+nested=$projects/inner
+mkdir "$nested" "$A/inner"
+echo N > "$A/inner/marker"
+{ echo "$A/inner $nested none bind 0 0"; cat "$work/fstab"; } > "$work/fstab.new"
+cat "$work/fstab.new" > "$work/fstab"
+all_targets="$all_targets $nested"
+run "$helper"
+expect 0 'nested bind target'; contains 'done: 2 namespace(s) fixed'
+complete 1 "$s2" "$r2"
+for pid in 1 "$s2" "$r2"; do [ "$(in_ns "$pid" cat "$nested/marker")" = N ] || die "nested bind hidden in PID $pid"; done
+# Mounting the parent over a mounted child would hide the child.
+in_ns "$r2" umount "$nested"; in_ns "$r2" umount "$projects"
+in_ns "$r2" mkdir "$nested"
+in_ns "$r2" mount "$nested"
+run "$helper"
+expect 1 'parent over a mounted child'; contains "would hide $nested"
+absent "$r2" "$projects"
+# findmnt still lists a child hidden beneath its parent.
+in_ns "$r2" mount "$projects"
+run "$helper" --status
+expect 1 'hidden nested bind'; contains "$nested: missing or incorrect mount"
+in_ns "$r2" umount "$projects"; in_ns "$r2" umount "$nested"
+run "$helper"
+expect 0 'repair after a hidden child'; contains 'done: 1 namespace(s) fixed'
+complete 1 "$s2" "$r2"
+[ "$(in_ns "$r2" cat "$nested/marker")" = N ] || die 'nested bind hidden after repair'
+pass 'nested bind targets are mounted parents first, and a hidden child is detected'
 
 kill "$s2" "$r2"; wait "$s2" "$r2" 2>/dev/null || :
 unmount_all 1

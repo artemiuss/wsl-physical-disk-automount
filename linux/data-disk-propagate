@@ -4,7 +4,9 @@
 #
 # A managed disk is an ext4 row with a UUID= source that either carries the
 # x-wsl-physical-disk option or is mounted at /data. Bind rows whose source is
-# a direct child of a managed mount point are restored with it.
+# a direct child of a managed mount point are restored with it. A bind target
+# may sit inside another bind target from the same disk. Parents are mounted
+# first, whatever the order in fstab.
 set -eu
 SELF=$(readlink -f "$0")
 HELPER=/usr/local/sbin/data-disk-propagate
@@ -81,11 +83,16 @@ END {
             if (dst[i] == root[a] || under(dst[i], root[a]) || under(root[a], dst[i]))
                 err("Bind target " dst[i] " overlaps managed mount point " root[a])
         for (b = 1; b <= binds; b++)
-            if (under(dst[i], bindpoint[b]) || under(bindpoint[b], dst[i]))
-                err("Nested bind targets " bindpoint[b] " and " dst[i])
-        bindpoint[++binds] = dst[i]
-        print "bind", src[i], dst[i], owner
+            if ((under(dst[i], bdst[b]) || under(bdst[b], dst[i])) && bowner[b] != owner)
+                err("Bind targets " bdst[b] " and " dst[i] " are nested but come from different disks")
+        binds++; bsrc[binds] = src[i]; bdst[binds] = dst[i]; bowner[binds] = owner
+        t = dst[i]; depth[binds] = gsub(/\//, "", t)
+        if (depth[binds] > deepest) deepest = depth[binds]
     }
+    # Parents before the bind targets nested in them.
+    for (d = 1; d <= deepest; d++)
+        for (b = 1; b <= binds; b++)
+            if (depth[b] == d) print "bind", bsrc[b], bdst[b], bowner[b]
 }' "$table") || {
     reason=$(printf '%s\n' "$LAYOUT" | sed -n 's/^error //p')
     if [ "$mode" = --status ]; then
@@ -109,17 +116,25 @@ select_disks() {
     done
 }
 
+# The innermost configured bind target that contains a bind target, if any.
+parent_bind() {
+    printf '%s\n' "$BINDS" | awk -v d="$1" 'index(d, $2 "/") == 1 && length($2) > length(p) { p = $2 } END { if (p != "") print p }'
+}
+
 # Compare device and filesystem root. Another ext4 disk is not a match.
 check_mount() {
     row=$(findmnt -rn -M "$1" -o SOURCE,FSTYPE,FSROOT | tail -n 1)
-    [ "$row" = "$2 ext4 $3" ]
+    [ "$row" = "$2 ext4 $3" ] || return 1
+    # A nested bind must sit on its parent bind. findmnt still lists one that
+    # was mounted first and then hidden by mounting the parent over it.
+    [ -z "${4-}" ] || [ "$(findmnt -rn -M "$1" -o PARENT | tail -n 1)" = "$(findmnt -rn -M "$4" -o ID | tail -n 1)" ]
 }
 problem() { echo "$*" >&2; status=1; }
 ensure_mount() {
     # POSIX shell function assignments are global. Never overwrite the
     # caller's disk root while checking a filesystem root such as "/".
-    target=$1 expected=$2 fsroot=$3 bind_source=${4-}
-    if check_mount "$target" "$expected" "$fsroot"; then return 0; fi
+    target=$1 expected=$2 fsroot=$3 bind_source=${4-} parent=${5-}
+    if check_mount "$target" "$expected" "$fsroot" "$parent"; then return 0; fi
     if [ "$mode" = --check ]; then problem "$target: missing or incorrect mount"; return 1; fi
     if findmnt -rn -M "$target" >/dev/null; then problem "$target: unexpected mount left in place"; return 1; fi
     if [ ! -d "$target" ] || [ "$(readlink -f "$target")" != "$target" ]; then
@@ -128,9 +143,14 @@ ensure_mount() {
     if [ -n "$bind_source" ] && { [ ! -d "$bind_source" ] || [ "$(readlink -f "$bind_source")" != "$bind_source" ]; }; then
         problem "$target: bind source $bind_source is missing on the disk"; return 1
     fi
+    for inner in $(printf '%s\n' "$BINDS" | awk -v t="$target/" 'index($2, t) == 1 { print $2 }'); do
+        if findmnt -rn -M "$inner" >/dev/null; then
+            problem "$target: mounting it would hide $inner. Unmount $inner first"; return 1
+        fi
+    done
     # Use the configured mount options, including bind, from /etc/fstab.
     mount "$target" || { problem "$target: mount failed"; return 1; }
-    check_mount "$target" "$expected" "$fsroot" || { problem "$target: verification failed"; return 1; }
+    check_mount "$target" "$expected" "$fsroot" "$parent" || { problem "$target: verification failed"; return 1; }
 }
 
 # --check and --fix work on the current mount namespace only.
@@ -145,9 +165,16 @@ check_disks() {
         device=$(readlink -f "/dev/disk/by-uuid/$uuid")
         # Binds from an unmounted disk would expose the empty mount point.
         ensure_mount "$root" "$device" / || continue
+        broken=''
         while read -r source dest owner; do
             [ "$owner" = "$root" ] || continue
-            ensure_mount "$dest" "${device}[/${source##*/}]" "/${source##*/}" "$source" || :
+            parent=$(parent_bind "$dest")
+            if [ -n "$parent" ]; then
+                case "$broken " in *" $parent "*)
+                    problem "$dest: skipped because $parent is not mounted"; broken="$broken $dest"; continue ;;
+                esac
+            fi
+            ensure_mount "$dest" "${device}[/${source##*/}]" "/${source##*/}" "$source" "$parent" || broken="$broken $dest"
         done <<BINDS
 $BINDS
 BINDS

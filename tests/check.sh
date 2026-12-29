@@ -36,7 +36,6 @@ for impl in $awks; do
                 '/data/tmp /var/../etc none bind 0 0' \
                 '/data/tmp /data/tmp none bind 0 0' \
                 '/data/tmp /srv/projects/ none bind 0 0' \
-                '/data/tmp /srv/projects/nested none bind 0 0' \
                 '/data/tmp / none bind 0 0' \
                 "UUID=$uuid2 /data/inner ext4 defaults,x-wsl-physical-disk 0 2" \
                 "UUID=$uuid /mnt/copy ext4 defaults,x-wsl-physical-disk 0 2" \
@@ -48,6 +47,15 @@ for impl in $awks; do
         fails "$tool" --validate "$uuid,$uuid2" "$table"
         fails "$tool" --validate "$uuid" "$table"
     done
+    # v0.2 accepted a bind target inside another one from the same disk. The
+    # parent is listed first whatever the order in fstab.
+    { echo '/data/tmp /srv/projects/nested none bind 0 0'; cat "$root/examples/fstab.example"; } > "$table"
+    "$tool" --validate "$uuid" "$table"
+    # Nesting across disks is refused: one disk's service could not restore it.
+    cp "$root/examples/fstab.multi.example" "$table"
+    echo '/mnt/fast/tmp /srv/projects/fast none bind 0 0' >> "$table"
+    reason=$("$tool" --validate "$uuid,$uuid2" "$table" 2>&1) && exit 1
+    [[ $reason == *'/srv/projects/fast are nested but come from different disks'* ]]
     echo '# no configuration' > "$table"
     fails "$tool" --validate "$uuid" "$table"
     # A marked disk elsewhere leaves an unrelated /data row alone.
@@ -86,6 +94,8 @@ $fake/srv/cache $fake/devices/${uuid2}[/cache] ext4 /cache
 MOUNTS
     cat > "$fake/bin/findmnt" <<'FIND'
 #!/bin/sh
+# Mount IDs are not simulated: every mount sits on its parent.
+case "${5-}" in PARENT|ID) awk -v t="$3" '$1 == t { found=1 } END { if (found) print 1; exit !found }' "$fake/mounted"; exit ;; esac
 awk -v t="$3" '$1 == t { print $2, $3, $4; found=1 } END { exit !found }' "$fake/mounted"
 FIND
     cat > "$fake/bin/mount" <<'MOUNT'
@@ -117,6 +127,22 @@ MOUNT
     printf '%s\n' "$fake/data $fake/devices/$uuid2 ext4 /" > "$fake/mounted"
     fails "$fake/helper" --fix "$uuid"
     test "$(wc -l < "$fake/calls")" = 6
+    # A nested bind listed before its parent is mounted after it.
+    mkdir -p "$fake/data/projects/inner" "$fake/data/inner" "$fake/srv/projects/inner"
+    { echo "$fake/data/inner $fake/srv/projects/inner none bind 0 0"; cat "$fake/fstab"; } > "$fake/fstab.new"
+    mv "$fake/fstab.new" "$fake/fstab"
+    echo "$fake/srv/projects/inner $fake/devices/${uuid}[/inner] ext4 /inner" >> "$fake/expected"
+    : > "$fake/mounted"; : > "$fake/calls"
+    "$fake/helper" --fix "$uuid"
+    test "$(grep -n -x "$fake/srv/projects" "$fake/calls" | cut -d: -f1)" -lt "$(grep -n -x "$fake/srv/projects/inner" "$fake/calls" | cut -d: -f1)"
+    "$fake/helper" --check "$uuid"
+    # A child whose parent cannot be mounted is skipped, not mounted below it.
+    sed -i "\\|^$fake/srv/projects |d; \\|^$fake/srv/projects/inner |d" "$fake/mounted"
+    rmdir "$fake/data/projects/inner"; mv "$fake/data/projects" "$fake/data/projects.moved"
+    : > "$fake/calls"
+    "$fake/helper" --fix "$uuid" 2>"$fake/err" && exit 1
+    grep -q 'skipped because .*/srv/projects is not mounted' "$fake/err"
+    if grep -q inner "$fake/calls"; then exit 1; fi
     fails "$fake/helper" --service
     fails "$fake/helper" --service "$fake/data" extra
 )
