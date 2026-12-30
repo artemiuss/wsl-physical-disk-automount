@@ -20,7 +20,7 @@ usage() {
 mode=${1-}
 [ "$#" = 0 ] || shift
 # An empty mount point would otherwise mean a full repair.
-case "$mode" in ''|--check|--fix|--status|--validate) ;; --service) [ "$#" = 1 ] && [ -n "$1" ] || usage ;; *) usage ;; esac
+case "$mode" in ''|--check|--fix|--status|--validate) ;; --service) [ "$#" = 1 ] || usage; [ -n "$1" ] || usage ;; *) usage ;; esac
 
 # An alternate table is accepted only by read-only validation.
 table=/etc/fstab
